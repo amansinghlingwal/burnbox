@@ -27,6 +27,9 @@ server, logs or storage.
 | I1 | Info | Ciphertext length reveals plaintext length | Open |
 | I2 | Info | Server compromise can serve malicious JS (inherent to web crypto) | Open |
 | I3 | Info | In-process rate limiter is per worker | Open (documented) |
+| C1 | Medium | No cap on bandwidth sent out: repeated reads of a large paste (cost to the operator) | **Fixed** (2026-12-01) |
+| C2 | Medium | Unbounded concurrent uploads buffered in memory: crash by many slow uploads | **Fixed** (2026-12-01) |
+| C3 | Low | Free file hosting for abuse (malware, illegal content) on your server and domain | Open (operational, see below) |
 
 ---
 
@@ -216,6 +219,74 @@ per IP. See [Owner tokens](#owner-tokens-the-your-links-dashboard).
   *Partly fixed:* the Docker build installs with `-c backend/constraints.txt`,
   which holds the exact tested versions. Still open: a lock file for local
   installs, and `pip-audit` / `npm audit` in CI.
+
+## Cost and abuse review (2026-12-01)
+
+Question asked: can an attacker abuse burnbox to cost the operator money or take
+it down? burnbox holds no secrets, calls no paid APIs and has no accounts or
+payments, so there is nothing to steal that is worth money. The cost risks are
+**bandwidth, disk and memory** on the server it runs on. Re-checked: no secrets
+or personal paths in the repository, all SQL parameterized, `npm audit` clean,
+Python packages pinned to current releases for Docker builds.
+
+### C1: No cap on bandwidth sent out. Fixed
+**Issue:** rate limits counted requests, not bytes. One client could create one
+7 MB paste with 100 views and read it 30 times a minute. Measured against the
+real app: **294 MB sent per minute from a single IP, ~18 GB an hour**, and with
+no ceiling across many IPs (100 IPs: ~1.8 TB an hour). On hosts that bill for
+outbound traffic (AWS, GCP and Azure charge roughly $0.08 to $0.12 per GB) that
+is a direct bill for the operator.
+**Fix:** `backend/app/budget.py`: two sliding-window egress budgets, checked
+before a view is used up: per client IP (default 200 MiB per hour) and for the
+whole server (default 20 GiB per day, so at most ~600 GB a month whatever the
+number of attackers). Counts the real response size (base64 in JSON). A refused
+read keeps its view and returns 429 or 503 with `Retry-After`; the viewer says
+"wait about N minutes, the paste has not been opened". Configurable with
+`BURNBOX_CLIENT_EGRESS_BYTES_PER_HOUR` and `BURNBOX_MAX_EGRESS_BYTES_PER_DAY`.
+**Trade-off:** an attacker who spends the daily budget can make reads fail for
+everyone until it refills. That is a denial of service, but a bounded, free one
+for you instead of an unbounded bill. Size the daily budget to your host.
+**Tests:** `tests/backend/test_cost_protection.py` (one client pulling a big paste
+over and over; rotating IPs hitting the server ceiling; a refused read keeps its
+view; missing pastes cost nothing; a paste larger than a whole budget is still
+readable once).
+
+### C2: Unbounded concurrent uploads in memory. Fixed
+**Issue:** each upload is buffered in memory (up to 10 MB, plus parsing
+copies), and nginx streams bodies to the backend so that rate limits apply first.
+Many slow uploads at once from many IPs could exhaust memory and crash the
+server (or, on an autoscaling host, scale it up and bill for it).
+**Fix:** at most 16 uploads are handled at a time (`BURNBOX_MAX_CONCURRENT_UPLOADS`);
+the rest get an immediate 503 with `Retry-After`, before any body is read. nginx
+caps open API connections per client address (`limit_conn`, 12) and drops
+stalled uploads (`client_body_timeout 20s`). Docker Compose sets `mem_limit:
+768m` and `pids_limit: 128` on the backend, so a worst case restarts the
+container instead of the host.
+**Tests:** `test_uploads_over_the_concurrency_cap_get_a_quick_503`,
+`test_reads_are_not_counted_against_the_upload_cap`.
+
+### C3: Free file hosting for abuse. Open (operational)
+Anyone can upload up to 10 MB that lasts up to a day. Because content is
+encrypted, you cannot scan it, so burnbox could be used to pass around malware
+or illegal files under your domain. Your host may then receive abuse reports or
+suspend the account. Mitigations outside the code: publish a contact address for
+abuse reports, keep the 24 h expiry and view limits, and burn reported links
+(they can be deleted from the database by id).
+
+### Already bounded (checked)
+- **Disk:** live ciphertext is capped (`BURNBOX_MAX_STORAGE_BYTES`, 1 GiB);
+  burned rows keep only metadata for a day; the WAL is truncated every minute.
+- **CPU:** no server-side crypto; PBKDF2 runs in the visitor's browser.
+- **Rate limiter memory:** a few timestamps per IP (IPv6 per /64), swept every minute.
+
+### What to do when you deploy
+- Prefer a host with **flat-rate bandwidth** (most VPS plans include 1 to 20 TB),
+  or set **billing alerts and a spending cap** with your provider.
+- Set `BURNBOX_MAX_EGRESS_BYTES_PER_DAY` to what your plan includes.
+- Keep `TRUSTED_PROXY_COUNT` exact: too high lets clients spoof IPs and get a
+  fresh per-IP budget each request (the server-wide budget still holds).
+
+---
 
 ## Info
 

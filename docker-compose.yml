@@ -16,6 +16,12 @@ services:
       BURNBOX_DB: /data/burnbox.db
       BURNBOX_MAX_STORAGE_BYTES: ${BURNBOX_MAX_STORAGE_BYTES:-1073741824}
       TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
+      BURNBOX_CLIENT_EGRESS_BYTES_PER_HOUR: ${BURNBOX_CLIENT_EGRESS_BYTES_PER_HOUR:-209715200}
+      BURNBOX_MAX_EGRESS_BYTES_PER_DAY: ${BURNBOX_MAX_EGRESS_BYTES_PER_DAY:-21474836480}
+      BURNBOX_MAX_CONCURRENT_UPLOADS: ${BURNBOX_MAX_CONCURRENT_UPLOADS:-16}
+    # Hard ceilings: an overload restarts this container instead of the host.
+    mem_limit: 768m
+    pids_limit: 128
     volumes:
       - burnbox-data:/data
     expose:

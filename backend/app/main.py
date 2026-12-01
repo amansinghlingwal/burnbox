@@ -28,7 +28,8 @@ from .middleware import (
     SafeAccessLogMiddleware,
     SecurityHeadersMiddleware,
 )
-from .ratelimit import InMemorySlidingWindowLimiter, RateLimiter
+from .budget import EgressBudget
+from .ratelimit import InMemorySlidingWindowLimiter, RateLimiter, client_ip
 from .schemas import (
     CreatePasteRequest,
     CreatePasteResponse,
@@ -49,6 +50,12 @@ CREATE_LIMIT_PER_MINUTE = 10
 READ_LIMIT_PER_MINUTE = 30
 RATE_WINDOW_SECONDS = 60
 STORAGE_FULL_RETRY_AFTER = "60"
+# Egress (bytes sent out). See budget.py for why request counts aren't enough.
+CLIENT_EGRESS_BYTES = 200 * 1024 * 1024            # per client IP...
+CLIENT_EGRESS_WINDOW_SECONDS = 3600                # ...per hour
+SERVER_EGRESS_BYTES = 20 * 1024 * 1024 * 1024      # whole server...
+SERVER_EGRESS_WINDOW_SECONDS = 86_400              # ...per day
+MAX_CONCURRENT_UPLOADS = 16
 
 
 def _int_from_env(name: str, default: int, *, minimum: int) -> int:
@@ -101,6 +108,11 @@ def owner_hash_from_request(request: Request) -> bytes:
     return hash_owner_token(token)
 
 
+def _wire_bytes(ciphertext_bytes: int) -> int:
+    """Response size for a paste: base64 grows data by 4/3, plus the JSON around it."""
+    return (ciphertext_bytes + 2) // 3 * 4 + 256
+
+
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -116,7 +128,7 @@ def _owner_view(info: PasteInfo) -> OwnerPaste:
     )
 
 
-async def _cleanup_loop(store: PasteStore, limiter: RateLimiter, interval: float) -> None:
+async def _cleanup_loop(store: PasteStore, limiter: RateLimiter, interval: float, budget: EgressBudget | None = None) -> None:
     while True:
         await asyncio.sleep(interval)
         try:
@@ -126,6 +138,8 @@ async def _cleanup_loop(store: PasteStore, limiter: RateLimiter, interval: float
             # Purge old page images (incl. deleted ciphertext) from the -wal file.
             await asyncio.to_thread(store.checkpoint)
             await limiter.sweep()
+            if budget is not None:
+                budget.sweep()
         except Exception:
             # Log only the exception type, never data.
             log.exception("cleanup: failed")
@@ -142,6 +156,8 @@ def create_app(
     create_limit: int = CREATE_LIMIT_PER_MINUTE,
     read_limit: int = READ_LIMIT_PER_MINUTE,
     rate_window: float = RATE_WINDOW_SECONDS,
+    egress_budget: EgressBudget | None = None,
+    max_concurrent_uploads: int | None = None,
 ) -> FastAPI:
     if store is None:
         store = PasteStore(
@@ -152,10 +168,19 @@ def create_app(
         rate_limiter = InMemorySlidingWindowLimiter()
     if trusted_proxy_count is None:
         trusted_proxy_count = _int_from_env("TRUSTED_PROXY_COUNT", 0, minimum=0)
+    if egress_budget is None:
+        egress_budget = EgressBudget(
+            per_client_bytes=_int_from_env("BURNBOX_CLIENT_EGRESS_BYTES_PER_HOUR", CLIENT_EGRESS_BYTES, minimum=1),
+            per_client_window=CLIENT_EGRESS_WINDOW_SECONDS,
+            server_bytes=_int_from_env("BURNBOX_MAX_EGRESS_BYTES_PER_DAY", SERVER_EGRESS_BYTES, minimum=1),
+            server_window=SERVER_EGRESS_WINDOW_SECONDS,
+        )
+    if max_concurrent_uploads is None:
+        max_concurrent_uploads = _int_from_env("BURNBOX_MAX_CONCURRENT_UPLOADS", MAX_CONCURRENT_UPLOADS, minimum=1)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        task = asyncio.create_task(_cleanup_loop(store, rate_limiter, cleanup_interval))
+        task = asyncio.create_task(_cleanup_loop(store, rate_limiter, cleanup_interval, egress_budget))
         try:
             yield
         finally:
@@ -170,7 +195,7 @@ def create_app(
     #   access log -> security headers -> rate limit -> body size limit -> app
     # - Headers wrap everything, so 413/429 responses get them too.
     # - The rate limit runs before any body bytes are read.
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes)
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes, max_concurrent=max_concurrent_uploads)
     app.add_middleware(
         RateLimitMiddleware,
         limiter=rate_limiter,
@@ -229,10 +254,33 @@ def create_app(
         return CreatePasteResponse(id=paste_id, owner_token=owner_token)
 
     @app.get("/api/pastes/{paste_id}", response_model=PasteResponse)
-    def get_paste(paste_id: PasteId) -> PasteResponse:
-        paste = store.consume(paste_id)
-        if paste is None:
-            raise HTTPException(status_code=404, detail=NOT_FOUND)
+    def get_paste(paste_id: PasteId, request: Request) -> PasteResponse:
+        # Check the egress budgets before using up a view: a refused read keeps it.
+        client = client_ip(request.scope, trusted_proxy_count)
+        with egress_budget.lock:
+            size = store.readable_size(paste_id)
+            if size is None:
+                store.consume(paste_id)  # wipes it now if it expired but wasn't swept yet
+                raise HTTPException(status_code=404, detail=NOT_FOUND)
+            wire = _wire_bytes(size)  # what actually goes out: base64 in JSON
+            decision = egress_budget.check(client, wire)
+            if not decision.allowed:
+                if decision.refused_by == "server":
+                    log.warning("read: server egress budget reached")
+                    raise HTTPException(
+                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                        detail="Too much traffic right now. Try again later; the link still works.",
+                        headers={"Retry-After": decision.retry_after_header},
+                    )
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Download limit reached for now. Try again later; the link still works.",
+                    headers={"Retry-After": decision.retry_after_header},
+                )
+            paste = store.consume(paste_id)
+            if paste is None:
+                raise HTTPException(status_code=404, detail=NOT_FOUND)
+            egress_budget.record(client, wire)
         return PasteResponse(
             ciphertext=b64url_encode(paste.ciphertext),
             iv=b64url_encode(paste.iv),

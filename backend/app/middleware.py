@@ -35,9 +35,17 @@ class BodySizeLimitMiddleware:
       as soon as the running total passes the limit.
     """
 
-    def __init__(self, app: ASGIApp, max_bytes: int) -> None:
+    def __init__(self, app: ASGIApp, max_bytes: int, max_concurrent: int = 16) -> None:
+        if max_concurrent <= 0:
+            raise ValueError("max_concurrent must be positive")
         self.app = app
         self.max_bytes = max_bytes
+        # Each upload is buffered in memory (up to max_bytes, plus parsing
+        # copies). Many slow uploads at once from many IPs could exhaust memory
+        # and crash the server, so only this many bodies are handled at a time;
+        # the rest get a quick 503 with Retry-After.
+        self.max_concurrent = max_concurrent
+        self.in_flight = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -56,6 +64,19 @@ class BodySizeLimitMiddleware:
                 await _send_json(send, 413, "Payload too large")
                 return
 
+        if scope["method"] not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        if self.in_flight >= self.max_concurrent:
+            await _send_json(send, 503, "Server busy. Try again shortly.", [(b"retry-after", b"5")])
+            return
+        self.in_flight += 1
+        try:
+            await self._buffered(scope, receive, send)
+        finally:
+            self.in_flight -= 1
+
+    async def _buffered(self, scope: Scope, receive: Receive, send: Send) -> None:
         # Read the body up to the limit, then replay it to the app.
         chunks: list[bytes] = []
         total = 0

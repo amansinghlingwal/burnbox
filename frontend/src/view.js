@@ -19,6 +19,13 @@ const GONE_BODY =
 // Entry point
 // ---------------------------------------------------------------------------
 
+/** A Retry-After value in words: "30 seconds", "about 4 minutes", "a minute". */
+export function formatWait(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 'a minute';
+  if (seconds < 90) return `${seconds} seconds`;
+  return `about ${Math.ceil(seconds / 60)} minutes`;
+}
+
 /** Read and immediately remove the fragment from the address bar and history entry. */
 export function takeFragment() {
   const hash = window.location.hash;
@@ -93,13 +100,13 @@ async function fetchPaste(root, id, fragment, wiper) {
     showMessage(root, GONE_TITLE, GONE_BODY, 'warn');
     return;
   }
-  if (res.status === 429) {
+  if (res.status === 429 || res.status === 503) {
+    // Rate or bandwidth limit: nothing was opened and the link still works.
     const wait = Number.parseInt(res.headers.get('Retry-After') || '', 10);
     showMessage(
       root,
-      'Too many requests',
-      `Please wait${Number.isFinite(wait) ? ` ${wait} seconds` : ' a minute'} and reload. ` +
-        'The paste has not been opened.',
+      res.status === 429 ? 'Too many requests' : 'Busy right now',
+      `Please wait ${formatWait(wait)} and reload. The paste has not been opened.`,
       'warn',
     );
     return;

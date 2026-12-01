@@ -180,6 +180,22 @@ class PasteStore:
 
         self._transaction(run)
 
+    def readable_size(self, paste_id: str) -> int | None:
+        """Ciphertext size of a paste that can still be read, without using a
+        view (for the egress budget). None if missing, expired, burned or out
+        of views."""
+        now = self.clock()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT length(ciphertext) FROM pastes"
+                " WHERE id = ? AND status = 'active' AND views < max_views AND expires_at > ?",
+                (paste_id, now),
+            ).fetchone()
+        finally:
+            conn.close()
+        return None if row is None else int(row[0])
+
     def consume(self, paste_id: str) -> Paste | None:
         """Atomically count one view and return the paste, or None if it is
         missing, expired, burned or out of views. The content is wiped as soon
