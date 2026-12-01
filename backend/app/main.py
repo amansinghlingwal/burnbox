@@ -1,0 +1,260 @@
+"""burnbox API: stores and serves opaque encrypted pastes.
+
+Zero-knowledge: the server only handles ciphertext, IV and salt. It never
+receives plaintext or keys (the key lives in the URL fragment, which browsers
+never send to the server).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import logging
+import os
+import re
+import secrets
+from datetime import datetime, timezone
+from typing import Annotated
+
+from fastapi import FastAPI, HTTPException, Path, Request, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from .middleware import (
+    BodySizeLimitMiddleware,
+    RateLimitMiddleware,
+    RateLimitRule,
+    SafeAccessLogMiddleware,
+    SecurityHeadersMiddleware,
+)
+from .ratelimit import InMemorySlidingWindowLimiter, RateLimiter
+from .schemas import (
+    CreatePasteRequest,
+    CreatePasteResponse,
+    OwnerPaste,
+    OwnerPastesResponse,
+    PasteResponse,
+    b64decode,
+    b64url_encode,
+)
+from .store import PasteInfo, PasteStore, StorageFullError
+
+log = logging.getLogger("burnbox")
+
+MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_STORAGE_BYTES = 1024 * 1024 * 1024  # 1 GiB of live ciphertext
+CLEANUP_INTERVAL_SECONDS = 60
+CREATE_LIMIT_PER_MINUTE = 10
+READ_LIMIT_PER_MINUTE = 30
+RATE_WINDOW_SECONDS = 60
+STORAGE_FULL_RETRY_AFTER = "60"
+
+
+def _int_from_env(name: str, default: int, *, minimum: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer >= {minimum}") from None
+    if value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}")
+    return value
+
+# secrets.token_urlsafe(16) -> 128 random bits -> 22 base64url chars.
+PasteId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{22}$")]
+
+NOT_FOUND = "Paste not found"
+
+# ---- owner tokens -------------------------------------------------------------
+# A 256-bit random token returned once at creation. Only SHA-256(token) is
+# stored; with 256 bits of entropy a fast hash is enough (nothing to guess).
+# The token lets its holder list and burn the paste. It is NOT an encryption key.
+OWNER_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+
+
+def new_owner_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def hash_owner_token(token: str) -> bytes:
+    return hashlib.sha256(token.encode("ascii")).digest()
+
+
+def owner_hash_from_request(request: Request) -> bytes:
+    """Read `Authorization: Bearer <token>`. Missing -> 401; anything else that
+    is not a valid token for some paste -> 404 (same as a wrong token).
+    The token itself never appears in errors or logs."""
+    header = request.headers.get("authorization")
+    if not header:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Owner token required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    scheme, _, token = header.partition(" ")
+    token = token.strip()
+    if scheme.lower() != "bearer" or not OWNER_TOKEN_RE.fullmatch(token):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    return hash_owner_token(token)
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _owner_view(info: PasteInfo) -> OwnerPaste:
+    return OwnerPaste(
+        id=info.id,
+        created_at=_iso(info.created_at),
+        expires_at=_iso(info.expires_at),
+        max_views=info.max_views,
+        views=info.views,
+        status=info.status,
+    )
+
+
+async def _cleanup_loop(store: PasteStore, limiter: RateLimiter, interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            removed = await asyncio.to_thread(store.purge_expired)
+            if removed:
+                log.info("cleanup: removed %d expired paste(s)", removed)
+            # Purge old page images (incl. deleted ciphertext) from the -wal file.
+            await asyncio.to_thread(store.checkpoint)
+            await limiter.sweep()
+        except Exception:
+            # Log only the exception type, never data.
+            log.exception("cleanup: failed")
+
+
+def create_app(
+    db_path: str | None = None,
+    *,
+    store: PasteStore | None = None,
+    max_body_bytes: int = MAX_BODY_BYTES,
+    cleanup_interval: float = CLEANUP_INTERVAL_SECONDS,
+    rate_limiter: RateLimiter | None = None,
+    trusted_proxy_count: int | None = None,
+    create_limit: int = CREATE_LIMIT_PER_MINUTE,
+    read_limit: int = READ_LIMIT_PER_MINUTE,
+    rate_window: float = RATE_WINDOW_SECONDS,
+) -> FastAPI:
+    if store is None:
+        store = PasteStore(
+            db_path or os.environ.get("BURNBOX_DB", "burnbox.db"),
+            max_total_bytes=_int_from_env("BURNBOX_MAX_STORAGE_BYTES", MAX_STORAGE_BYTES, minimum=1),
+        )
+    if rate_limiter is None:
+        rate_limiter = InMemorySlidingWindowLimiter()
+    if trusted_proxy_count is None:
+        trusted_proxy_count = _int_from_env("TRUSTED_PROXY_COUNT", 0, minimum=0)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI):
+        task = asyncio.create_task(_cleanup_loop(store, rate_limiter, cleanup_interval))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(title="burnbox", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.store = store
+
+    # The last-added middleware is outermost:
+    #   access log -> security headers -> rate limit -> body size limit -> app
+    # - Headers wrap everything, so 413/429 responses get them too.
+    # - The rate limit runs before any body bytes are read.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes)
+    app.add_middleware(
+        RateLimitMiddleware,
+        limiter=rate_limiter,
+        rules=[
+            RateLimitRule("POST", re.compile(r"/api/pastes/?"), "create", create_limit),
+            RateLimitRule("GET", re.compile(r"/api/pastes/[^/]+"), "read", read_limit),
+            # Owner endpoints: same limits as reading and creating.
+            RateLimitRule("GET", re.compile(r"/api/owner/pastes/?"), "owner-read", read_limit),
+            RateLimitRule("DELETE", re.compile(r"/api/owner/pastes/[^/]+"), "owner-burn", create_limit),
+        ],
+        window_seconds=rate_window,
+        trusted_proxy_count=trusted_proxy_count,
+    )
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(SafeAccessLogMiddleware)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        # FastAPI's default 422 echoes the submitted input. Return only the
+        # field location and message so user data never appears in errors.
+        errors = [
+            {"loc": [str(p) for p in e.get("loc", ())], "msg": e.get("msg", "Invalid value")}
+            for e in exc.errors()
+        ]
+        if any(e["loc"][:1] == ["path"] for e in errors):
+            return JSONResponse({"detail": NOT_FOUND}, status_code=404)
+        return JSONResponse({"detail": errors}, status_code=422)
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        """Liveness check for containers and load balancers. Not rate limited."""
+        return {"status": "ok"}
+
+    @app.post("/api/pastes", status_code=status.HTTP_201_CREATED, response_model=CreatePasteResponse)
+    def create_paste(body: CreatePasteRequest) -> CreatePasteResponse:
+        paste_id = secrets.token_urlsafe(16)
+        owner_token = new_owner_token()
+        try:
+            store.create(
+                paste_id,
+                ciphertext=b64decode(body.ciphertext),
+                iv=b64decode(body.iv),
+                salt=b64decode(body.salt) if body.salt is not None else None,
+                has_password=body.has_password,
+                expires_in_seconds=body.expires_in_seconds,
+                max_views=body.max_views,
+                owner_hash=hash_owner_token(owner_token),
+            )
+        except StorageFullError:
+            log.warning("create: storage quota reached")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Storage is temporarily full. Try again later.",
+                headers={"Retry-After": STORAGE_FULL_RETRY_AFTER},
+            ) from None
+        return CreatePasteResponse(id=paste_id, owner_token=owner_token)
+
+    @app.get("/api/pastes/{paste_id}", response_model=PasteResponse)
+    def get_paste(paste_id: PasteId) -> PasteResponse:
+        paste = store.consume(paste_id)
+        if paste is None:
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+        return PasteResponse(
+            ciphertext=b64url_encode(paste.ciphertext),
+            iv=b64url_encode(paste.iv),
+            salt=b64url_encode(paste.salt) if paste.salt is not None else None,
+            has_password=paste.has_password,
+        )
+
+    # There is deliberately no unauthenticated DELETE /api/pastes/{id}: burning
+    # early requires the owner token (see SECURITY_REVIEW.md, L3).
+
+    @app.get("/api/owner/pastes", response_model=OwnerPastesResponse)
+    def list_owned(request: Request) -> OwnerPastesResponse:
+        pastes = store.list_owned(owner_hash_from_request(request))
+        if not pastes:
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+        return OwnerPastesResponse(pastes=[_owner_view(p) for p in pastes])
+
+    @app.delete("/api/owner/pastes/{paste_id}", response_model=OwnerPaste)
+    def burn_owned(paste_id: PasteId, request: Request) -> OwnerPaste:
+        info = store.burn_owned(paste_id, owner_hash_from_request(request))
+        if info is None:
+            raise HTTPException(status_code=404, detail=NOT_FOUND)
+        return _owner_view(info)
+
+    return app

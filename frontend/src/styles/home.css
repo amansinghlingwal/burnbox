@@ -1,0 +1,393 @@
+/* Home page: the eye story. Tokens: theme.css.
+   Seven tall chapters ([data-chapter]); each holds its copy in place (sticky)
+   while the WebGL eye behind it reacts to scroll (src/eye/). */
+
+.home { overflow-x: clip; }
+
+/* ---- chapters ------------------------------------------------------------------ */
+
+.ch {
+  position: relative;
+  height: calc(var(--ch-len, 1.4) * 100svh);
+}
+.ch-sticky {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  max-width: var(--page-max);
+  margin: 0 auto;
+  display: grid;
+  padding: clamp(4.5rem, 3rem + 4vh, 6.5rem) var(--gutter) clamp(5.5rem, 4rem + 5vh, 7.5rem);
+}
+.ch-copy { min-width: 0; }
+.ch-left .ch-copy { align-self: center; justify-self: start; width: min(48%, 40rem); }
+.ch-right .ch-copy { align-self: center; justify-self: end; width: min(48%, 40rem); }
+.ch-bottom .ch-copy { align-self: end; justify-self: center; width: min(100%, 46rem); text-align: center; }
+
+.ch-title {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  letter-spacing: -0.015em;
+  font-size: clamp(2.2rem, 1rem + 3.6vw, 4.25rem);
+  line-height: 0.98;
+  margin-bottom: var(--space-4);
+}
+.ch-lead {
+  font-size: var(--step-lead);
+  line-height: 1.4;
+  max-width: 38ch;
+  margin-bottom: var(--space-5);
+}
+.ch-bottom .ch-lead { margin-inline: auto; max-width: 44ch; }
+
+/* ---- hero ------------------------------------------------------------------------- */
+
+.hero-title {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  letter-spacing: -0.015em;
+  font-size: clamp(2.6rem, 0.8rem + 6.6vw, 6.4rem);
+  line-height: 0.95;
+}
+.hero-title .line {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.06em; /* room for descenders inside the mask */
+}
+.hero-title .line > span { display: block; }
+.hero-sub { margin-top: var(--space-5); max-width: 40ch; font-size: var(--step-lead); line-height: 1.4; }
+.hero-action { margin-top: var(--space-5); min-height: 52px; padding-inline: 1.75rem; }
+.hero-facts {
+  margin: var(--space-6) 0 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4) var(--space-6);
+  max-width: 34rem;
+}
+.hero-facts dt { color: var(--muted); font-size: var(--step-small); }
+.hero-facts dd { margin: 0; font-weight: 600; }
+.scroll-cue {
+  display: inline-block;
+  margin-top: var(--space-6);
+  font-size: var(--step-small);
+  color: var(--muted);
+  text-decoration: none;
+}
+.scroll-cue:hover { color: var(--ink); }
+
+/* ---- telemetry badges --------------------------------------------------------------- */
+
+.tele-row {
+  list-style: none;
+  margin: var(--space-5) 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.tele {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.3rem 0.65rem;
+  border-radius: 999px;
+  font-family: var(--font-code);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  background: rgb(255 255 255 / 0.06);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  white-space: nowrap;
+}
+.tele::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.tele-ok::before { background: #7bd88f; }
+
+/* ---- glass panels (no backdrop-filter: a blur over the moving eye would
+   re-render every scroll frame, the cause of the earlier scroll stall) ----------------- */
+
+.page-home .glass {
+  background: rgb(18 14 11 / 0.9);
+  border: 1px solid rgb(255 255 255 / 0.13);
+  box-shadow: 0 24px 60px -24px rgb(0 0 0 / 0.7), inset 0 1px 0 rgb(255 255 255 / 0.07);
+}
+
+/* ---- the live demo -------------------------------------------------------------------- */
+
+.demo { width: min(600px, 100%); padding: 18px; border-radius: var(--radius-ui); color: var(--ink); font-size: 15px; }
+.demo-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; margin-bottom: 10px; }
+.demo-head label { font-size: 15px; }
+.demo-badge { font-size: 13px; color: #e3d9cf; }
+.demo textarea { min-height: 5.5rem; font-size: 15px; background: rgb(0 0 0 / 0.35); border-color: rgb(255 255 255 / 0.14); }
+.demo-out { display: grid; gap: 12px; margin-top: 12px; }
+.demo-block { padding: 10px 14px; border-radius: 6px; background: rgb(255 255 255 / 0.05); min-width: 0; }
+.demo-label { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; font-weight: 600; color: #e3d9cf; margin-bottom: 6px; }
+.demo-size { font-weight: 400; }
+.demo-cipher {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 1.5;
+  word-break: break-all;
+  color: var(--ink);
+  min-height: 4.5em;
+}
+.demo-meta { margin-top: 6px; font-size: 13px; color: #e3d9cf; }
+.demo-value { font-size: 13px; color: var(--ink); }
+.demo-url { font-size: 13px; line-height: 1.5; word-break: break-all; color: #e3d9cf; }
+.demo-url code { font-size: 13px; }
+.demo-hash, .demo-key { color: #ffa877; }
+.demo-hash { font-weight: 700; padding: 0 1px; }
+.demo-rekey { margin-top: 10px; min-height: 34px; padding: 4px 12px; font-size: 13px; border-radius: 6px; }
+
+/* ---- how it works: three steps, the current one lit, its card shown ------------------- */
+
+.how-steps { list-style: none; margin: 0 0 var(--space-5); padding: 0; display: grid; gap: var(--space-3); }
+.how-clause {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  font-size: clamp(1.35rem, 1rem + 1vw, 2rem);
+  line-height: 1.08;
+  max-width: 24ch;
+}
+.how-step { transition: opacity var(--dur-mid) ease; }
+.ch-how[data-step] .how-step { opacity: 0.45; }
+.ch-how[data-step="0"] .how-step:nth-child(1),
+.ch-how[data-step="1"] .how-step:nth-child(2),
+.ch-how[data-step="2"] .how-step:nth-child(3) { opacity: 1; }
+
+.how-cards { display: grid; gap: var(--space-4); }
+.ch-how[data-step] .how-cards { gap: 0; }
+.ch-how[data-step] .how-card { grid-area: 1 / 1; opacity: 0; visibility: hidden; transition: opacity var(--dur-mid) ease, visibility 0s linear var(--dur-mid); }
+.ch-how[data-step="0"] .how-card:nth-child(1),
+.ch-how[data-step="1"] .how-card:nth-child(2),
+.ch-how[data-step="2"] .how-card:nth-child(3) { opacity: 1; visibility: visible; transition: opacity var(--dur-mid) ease; }
+
+.how-card {
+  width: min(380px, 100%);
+  min-height: 220px;
+  display: flex;
+  flex-direction: column;
+  padding: 18px;
+  border-radius: var(--radius-ui);
+  font-size: 14px;
+}
+.card-label { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+.card-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  font-size: 15px;
+  min-height: 4.5em;
+}
+.card-pre { margin: 0; font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+.card-link { font-size: 13px; word-break: break-all; margin-bottom: 10px; }
+.card-link code { font-size: 13px; line-height: 1.55; }
+.card-row { display: flex; justify-content: space-between; gap: 12px; padding-top: 8px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.card-row + .card-row { margin-top: 0; }
+.card-row code { font-size: 13px; }
+.card-path { color: var(--muted); }
+.card-key { color: #ffa877; }
+.card-foot { margin-top: auto; padding-top: 10px; font-size: 13px; color: var(--muted); }
+
+/* ---- what the server can see ------------------------------------------------------------ */
+
+.server-lead { font-size: var(--step-body); font-weight: 600; margin-bottom: var(--space-3); }
+.server-keep { margin-bottom: var(--space-5); }
+.keep-list { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-5); }
+.keep-list dt { color: var(--muted); font-size: var(--step-small); }
+.keep-list dd { margin: 2px 0 0; font-size: var(--step-small); overflow-wrap: anywhere; }
+.keep-key { color: #ffa877; }
+.keep-key code { font-size: 0.95em; }
+
+.row-ui { width: min(520px, 100%); padding: 6px 4px; border-radius: var(--radius-ui); background: #f3f2f0; color: var(--bone-ink); font-size: 14px; }
+.row-ui table { width: 100%; border-collapse: collapse; }
+.row-ui th, .row-ui td { padding: 7px 14px; text-align: left; vertical-align: top; }
+.row-ui th { width: 9rem; font-weight: 600; color: var(--bone-muted); }
+.row-ui th code { font-size: 13px; }
+.row-ui td { font-size: 14px; overflow-wrap: anywhere; }
+.row-ui td code { font-size: 13px; }
+.row-ui tr + tr th, .row-ui tr + tr td { border-top: 1px solid #d9d6d1; }
+.row-ui tr.is-null td { color: var(--bone-muted); }
+.server-note { margin-top: var(--space-3); max-width: 46ch; font-size: var(--step-small); color: var(--muted); }
+
+/* ---- the key, the burn, the call to action --------------------------------------------- */
+
+.key-link {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-ui);
+  background: rgb(18 14 11 / 0.9);
+  border: 1px solid rgb(255 255 255 / 0.13);
+  font-size: 14px;
+  word-break: break-all;
+  text-align: left;
+}
+.burn-facts { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4) var(--space-7); margin: 0; }
+.burn-facts dt { color: var(--muted); font-size: var(--step-small); }
+.burn-facts dd { margin: 2px 0 0; font-weight: 600; }
+.ch-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--space-3) var(--space-4); }
+.ch-link { color: var(--muted); font-size: var(--step-small); }
+.ch-link:hover { color: var(--ink); }
+
+/* ---- the eye -------------------------------------------------------------------------------
+   WebGL canvas behind everything; the body turns transparent only while it runs.
+   The still SVG eye (reduced motion, no WebGL) sits in the hero. */
+html { background: var(--bg); }
+.eye-gl { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; display: block; pointer-events: none; }
+body.page-home.has-bg-gl { background: transparent; }
+.eye-static {
+  position: absolute;
+  right: var(--gutter);
+  top: 50%;
+  width: min(44vw, 34rem);
+  height: auto;
+  transform: translateY(-50%);
+  pointer-events: none;
+  z-index: 0; /* not -1: the body's own background would paint over it */
+}
+.ch-hero .ch-copy { position: relative; z-index: 1; }
+
+/* ---- decrypting copy (decrypt/decrypt.js) ------------------------------------------------
+   Each letter keeps its real character for layout, selection and screen
+   readers; while encrypted it is transparent and a cipher glyph is drawn over
+   it. The "/ ''" alt text keeps glyphs out of the accessibility tree. */
+.dc[data-s="c"], .dc[data-s="r"] { color: transparent; }
+/* The glyph is plain inline text before the letter (anything boxier makes the
+   accessibility tree split words into separate letters). In a monospace font
+   letter-spacing: -1ch cancels its advance exactly, so it takes no width: no
+   reflow, and it is drawn over the hidden letter that follows. */
+.dc[data-g]::before {
+  content: attr(data-g);
+  content: attr(data-g) / "";
+  font-family: var(--font-code);
+  font-size: var(--gs, 0.74em);
+  font-style: normal;
+  font-weight: 400;
+  /* Centre on the letter (--gx, measured) and cancel the glyph's own advance:
+     margin-left + 1ch - 1ch - margin-right = 0. */
+  margin-left: var(--gx, 0px);
+  margin-right: calc(-1 * var(--gx, 0px));
+  letter-spacing: -1ch;
+  pointer-events: none;
+}
+.dc-probe { position: absolute; visibility: hidden; font-family: var(--font-code); font-size: 100px; white-space: nowrap; letter-spacing: 0; }
+.dc[data-s="c"]::before { color: rgb(255 107 44 / 0.4); }
+/* Ciphertext is ember (hot, sealed); the decoding front and fresh letters flash
+   cool (the complement of ember), then settle to ink. */
+.dc[data-s="r"]::before { color: #effffd; text-shadow: 0 0 0.55em rgb(94 214 206 / 0.95), 0 0 0.15em rgb(255 255 255 / 0.6); }
+.dc[data-s="h"] { color: #a9ece6; text-shadow: 0 0 0.45em rgb(94 214 206 / 0.45); }
+
+/* ---- motion ---------------------------------------------------------------------------------- */
+
+@media (prefers-reduced-motion: no-preference) {
+  /* The hero entrance is played by home-motion.js when the hero is first seen
+     (after the intro, if any); until then it is held back. */
+  body.hero-await .ch-hero .ch-copy { visibility: hidden; }
+}
+@keyframes line-up { from { transform: translateY(105%); } to { transform: none; } }
+@keyframes fade-up { from { opacity: 0; transform: translateY(24px); } to { opacity: 1; transform: none; } }
+
+/* Reduced motion: no long scroll chapters, nothing sticky; content laid out normally. */
+@media (prefers-reduced-motion: reduce) {
+  .ch { height: auto; }
+  .ch-sticky { position: relative; height: auto; min-height: 0; padding-block: var(--space-8); }
+  .ch-hero .ch-sticky { min-height: 92svh; }
+}
+
+/* ---- short desktop screens: tighter chapters ------------------------------------------------ */
+
+@media (min-width: 761px) and (max-height: 800px) {
+  .ch-sticky { padding-top: 4.25rem; padding-bottom: 5rem; }
+  .ch-title { font-size: clamp(2rem, 1rem + 2.8vw, 3.4rem); }
+  .ch-lead { font-size: var(--step-body); margin-bottom: var(--space-4); }
+  .demo textarea { min-height: 4.2rem; }
+  .how-card { min-height: 190px; }
+  .row-ui th, .row-ui td { padding-block: 5px; }
+}
+
+/* ---- phones: the eye sits at the top; chapters scroll past on a dark backing --------------- */
+
+@media (max-width: 760px) {
+  .ch { height: auto; }
+  .ch-sticky { position: relative; height: auto; min-height: 100svh; display: block; padding: 46svh var(--gutter) var(--space-7); }
+  .ch-hero .ch-sticky { padding-top: 22svh; } /* the shut eye is a seam near the top */
+  .ch-copy,
+  .ch-left .ch-copy,
+  .ch-right .ch-copy,
+  .ch-bottom .ch-copy {
+    width: 100%;
+    padding: var(--space-5);
+    border-radius: 16px;
+    background: rgb(14 12 11 / 0.86);
+    text-align: left;
+  }
+  .ch-bottom .ch-lead { margin-inline: 0; }
+  .burn-facts, .ch-actions { justify-content: flex-start; }
+  .keep-list { grid-template-columns: 1fr; }
+  .eye-static { position: absolute; top: 13svh; left: 50%; right: auto; width: min(48vw, 16rem); transform: translate(-50%, -50%); }
+}
+
+@media (max-width: 420px) {
+  .hero-facts { grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+  .demo { padding: 14px; }
+  .row-ui th { width: 7rem; padding-right: 8px; }
+  .row-ui th, .row-ui td { padding-left: 10px; }
+}
+
+/* ---- bottom pill-shaped navigation dock ------------------------------------------------------ */
+
+.page-home .site-nav a:not(.button) { display: none; }
+.page-home .site-footer { padding-bottom: 6.5rem; }
+.dock {
+  position: fixed;
+  left: 50%;
+  bottom: max(1rem, env(safe-area-inset-bottom));
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 2 * var(--gutter));
+  padding: 5px;
+  border-radius: 999px;
+  /* Solid, not a live blur: a fixed blurred bar re-renders everything under
+     it on every scroll frame (the earlier scroll stall). */
+  background: rgb(22 20 18 / 0.94);
+  border: 1px solid rgb(255 255 255 / 0.14);
+  box-shadow: 0 18px 50px -18px rgb(0 0 0 / 0.75);
+  transform: translateX(-50%);
+}
+.dock a {
+  padding: 0.55rem 0.95rem;
+  border-radius: 999px;
+  font-size: var(--step-small);
+  font-weight: 600;
+  text-decoration: none;
+  color: var(--ink);
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) ease;
+}
+.dock a:hover { background: rgb(255 255 255 / 0.08); }
+.dock .dock-primary { background: var(--accent); color: var(--accent-ink); }
+.dock .dock-primary:hover { background: #ff8148; }
+body.intro-active .dock { visibility: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  .dock { animation: dock-in 700ms var(--ease-out) 400ms both; }
+}
+@keyframes dock-in {
+  from { opacity: 0; transform: translate(-50%, 24px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+@media (max-width: 520px) {
+  .dock a { padding: 0.5rem 0.62rem; font-size: 0.8125rem; }
+  .dock a[href="#server"] { display: none; } /* keep the dock on one line at 360px */
+}

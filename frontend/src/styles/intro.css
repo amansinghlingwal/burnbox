@@ -1,0 +1,155 @@
+/* Home intro: draw to decrypt -> hold to burn -> burn dissolve (src/intro/). */
+
+body.intro-active { overflow: hidden; }
+
+.intro {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  touch-action: none; /* drawing on touch screens must not scroll the page */
+  cursor: crosshair;
+  color: var(--ink);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.intro[data-state="revealed"] { cursor: default; }
+
+.intro-gl,
+.intro-sparks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.intro-sparks { pointer-events: none; }
+
+.intro-bar,
+.intro-center,
+.intro-foot { position: relative; z-index: 1; }
+
+.intro-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--gutter);
+  pointer-events: none;
+}
+.intro-bar > * { pointer-events: auto; }
+
+.intro-skip { display: flex; align-items: center; gap: var(--space-4); }
+.intro-never {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 400;
+  font-size: var(--step-small);
+  color: var(--ink);
+  cursor: pointer;
+}
+.intro-never input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
+.intro-skip-btn {
+  min-height: 40px;
+  padding: 0.45rem 1.1rem;
+  border-radius: 999px;
+  background: rgb(20 18 16 / 0.6);
+  border: 1px solid rgb(255 255 255 / 0.18);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+.intro-skip-btn:hover { background: rgb(42 38 34 / 0.85); }
+
+.intro-center { display: grid; place-items: center; pointer-events: none; }
+
+.intro-foot {
+  display: grid;
+  justify-items: center;
+  padding: 0 var(--gutter) clamp(1.5rem, 5vh, 3.5rem);
+  pointer-events: none;
+}
+.intro-hint {
+  max-width: 42ch;
+  padding: 0.6rem 1.1rem;
+  border-radius: 999px;
+  background: rgb(14 12 11 / 0.62);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  font-size: var(--step-small);
+  text-align: center;
+  pointer-events: auto;
+}
+.intro-key {
+  min-height: 0;
+  padding: 0;
+  background: none;
+  color: #ffb38f;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.intro-key:hover { background: none; color: #ffd2bc; }
+#burn-help { grid-row: 1; }
+.intro-foot { grid-row: 3; }
+
+/* ---- hold-to-burn: the eye ------------------------------------------------------
+   The eye is drawn by the shader at the centre (introEyeGeometry); this button
+   is a transparent press target laid exactly over it, labelled underneath. */
+
+.intro-center { display: none; }
+.burn-ring {
+  --half: min(30vw, 34vh);
+  position: absolute;
+  z-index: 2;
+  left: calc(50% - var(--half));
+  top: calc(50% - var(--half) * 0.56);
+  width: calc(var(--half) * 2);
+  height: calc(var(--half) * 1.12);
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50% / 50%;
+  background: transparent;
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  cursor: pointer;
+}
+.burn-ring:hover { background: transparent; }
+
+/* Focus is moved to the home headline after the intro (tabindex=-1): no ring on it. */
+[tabindex="-1"]:focus { outline: none; }
+.burn-ring:active { transform: none; }
+.burn-ring:focus-visible { outline: 1.5px dashed rgb(255 210 188 / 0.55); outline-offset: 14px; }
+
+.ring-label {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + clamp(1.25rem, 4vh, 2.5rem));
+  translate: -50% 0;
+  white-space: nowrap;
+  font-family: var(--font-code);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  color: #ffd2bc;
+}
+.burn-ring.is-holding .ring-label { color: #fff1e6; }
+
+@media (max-width: 560px) {
+  .intro-bar { padding-top: var(--space-4); }
+  .intro-bar .tele-row { display: none; }
+  .intro-skip { width: 100%; justify-content: space-between; }
+}
+
+/* "Keep holding" nudge after a click or a too-short press */
+#burn-help.is-nudged {
+  color: #ffd2bc;
+  border-color: rgb(255 140 90 / 0.6);
+  background: rgb(58 30 16 / 0.8);
+}

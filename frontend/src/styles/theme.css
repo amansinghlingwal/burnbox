@@ -1,0 +1,170 @@
+/*
+  burnbox theme: design tokens, self-hosted fonts and base element styles.
+
+  Fonts are bundled from ./fonts (SIL Open Font License, see the LICENSE-*.txt
+  files) and served from our own origin: the CSP allows `font-src 'self'` and
+  no external origins.
+*/
+
+@font-face {
+  font-family: "League Spartan";
+  src: url("./fonts/league-spartan-latin-wght.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Instrument Serif";
+  src: url("./fonts/instrument-serif-latin-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Figtree";
+  src: url("./fonts/figtree-latin-wght.woff2") format("woff2");
+  font-weight: 300 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308,
+    U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  color-scheme: dark;
+
+  /* ---- colour: ash and ember -------------------------------------------- */
+  --bg: #141210;          /* ash: the page ground */
+  --surface: #1e1b18;     /* one tone step up */
+  --surface-2: #2a2622;   /* two steps up: fields, controls */
+  --ink: #efedea;         /* running text, full strength */
+  --muted: #b0a79c;       /* secondary notes only */
+  --accent: #ff6b2c;      /* ember: the action, the stage, the key */
+  --accent-ink: #1b0d05;  /* text on ember */
+  --accent-soft: #3a1e10; /* ember on ash, for selected states */
+  --cool: #5ed6ce;        /* the complement of ember: fresh plaintext, sparingly */
+  --bone: #e4e2de;        /* the one light field: cool stone */
+  --bone-ink: #1c1814;
+  --bone-muted: #5f574e;
+  --warn-bg: #3a2a12;
+  --warn-ink: #ffd59c;
+  --error-bg: #3d1616;
+  --error-ink: #ffb8b0;
+  --focus: #ffb38f;
+
+  /* ---- type -------------------------------------------------------------- */
+  --font-display: "League Spartan", "Figtree", system-ui, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, "Times New Roman", serif; /* home page editorial headlines */
+  --font-text: "Figtree", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-code: ui-monospace, "Cascadia Code", Consolas, monospace; /* taste-skill-ignore: literal code, ciphertext and keys only */
+
+  /* Five sizes, no more. */
+  --step-small: clamp(0.875rem, 0.85rem + 0.1vw, 0.9375rem);
+  --step-body: clamp(1.0625rem, 1rem + 0.25vw, 1.1875rem);
+  --step-lead: clamp(1.25rem, 1.1rem + 0.7vw, 1.625rem);
+  --step-head: clamp(2rem, 1.3rem + 3.2vw, 4rem);
+  --step-display: clamp(2.75rem, 0.9rem + 6.4vw, 6.25rem);
+
+  --leading-display: 0.92;
+  --leading-text: 1.5;
+  --tracking-display: -0.04em;
+
+  /* ---- space ------------------------------------------------------------- */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+  --space-8: 4.5rem;
+  --gutter: clamp(1rem, 0.6rem + 2vw, 2.5rem);        /* the page's one pair of outer margins */
+  --section-gap: clamp(6rem, 3rem + 10vw, 12rem);
+  --measure: 62ch;
+  --page-max: 90rem;
+
+  /* ---- shape --------------------------------------------------------------- */
+  --radius: 2px;          /* buttons and page surfaces: square, decided once */
+  --radius-ui: 8px;       /* inside product fragments and form fields */
+  --notch: clamp(4.5rem, 12vw, 10rem); /* the stage's cut corner */
+
+  /* ---- motion ---------------------------------------------------------------- */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 150ms;
+  --dur-mid: 400ms;
+  --dur-slow: 900ms;
+}
+
+/* ---- base ------------------------------------------------------------------ */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100svh;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: var(--step-body);
+  line-height: var(--leading-text);
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3 {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-display);
+  margin: 0;
+  text-wrap: balance;
+}
+
+p { margin: 0; text-wrap: pretty; }
+
+a { color: inherit; text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
+
+code, pre { font-family: var(--font-code); }
+
+img, svg { display: block; max-width: 100%; }
+
+::selection { background: var(--accent); color: var(--accent-ink); }
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
+
+[hidden] { display: none !important; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,51 @@
+# burnbox: backend API + nginx serving the built frontend.
+#
+#   cp .env.example .env     # optional; every setting has a default
+#   docker compose up -d --build
+#   open http://127.0.0.1:8080
+#
+# Serve it over HTTPS in production: put a TLS-terminating proxy in front of
+# the `web` service (and set TRUSTED_PROXY_COUNT=2). See README "Deployment".
+name: burnbox
+
+services:
+  backend:
+    build: ./backend
+    image: burnbox-backend:local
+    environment:
+      BURNBOX_DB: /data/burnbox.db
+      BURNBOX_MAX_STORAGE_BYTES: ${BURNBOX_MAX_STORAGE_BYTES:-1073741824}
+      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
+    volumes:
+      - burnbox-data:/data
+    expose:
+      - "8000"            # reachable only by `web`, never published to the host
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .                     # repo root: the threat-model page renders README.md
+      dockerfile: frontend/Dockerfile
+    image: burnbox-web:local
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # Bound to localhost by default so plain HTTP is never exposed publicly.
+      - "${BURNBOX_BIND:-127.0.0.1}:${BURNBOX_HTTP_PORT:-8080}:8080"
+    read_only: true
+    tmpfs:
+      - /tmp              # nginx pid and temp files
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  burnbox-data:

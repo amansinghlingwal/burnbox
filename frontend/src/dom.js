@@ -1,0 +1,32 @@
+// Tiny DOM helpers shared by the pages. Only textContent and real attributes:
+// no innerHTML, no inline event handlers, no inline styles (the CSP forbids
+// them anyway, and user content must never be parsed as HTML).
+
+export function h(tag, props = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') el.className = v;
+    else if (k === 'text') el.textContent = v;
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (v === true) el.setAttribute(k, '');
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c != null) el.append(c);
+  }
+  return el;
+}
+
+export function show(root, ...children) {
+  root.replaceChildren(h('main', { class: 'card' }, ...children));
+}
+
+export function showMessage(root, title, body, tone = 'info') {
+  show(root, h('h1', { text: title }), h('p', { class: `note ${tone}`, text: body }));
+}
+
+export function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}

@@ -1,0 +1,14 @@
+# Context for the web image (docker-compose builds it from the repo root).
+.git/
+.taste-skill/
+.claude/
+**/node_modules/
+**/dist/
+**/test-results/
+**/playwright-report/
+backend/
+tests/
+*.db
+*.db-*
+.env
+.env.*
