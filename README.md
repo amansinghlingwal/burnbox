@@ -5,6 +5,10 @@ encrypted **in your browser** before upload. The server stores only ciphertext
 it cannot decrypt, and deletes it after the last allowed view or when it
 expires.
 
+| What the server can see | Opening a paste |
+|---|---|
+| <img src="docs/app-desktop.png" width="560" alt="Home page section showing everything the server stores for a paste: id, ciphertext, IV, expiry and view counts"> | <img src="docs/app-phone.png" width="180" alt="A decrypted paste on a phone, with a warning that this may have been the last view"> |
+
 **Using it:** open the site and click **Create a link** (or go to `/new`), paste text or choose a file (up to 7 MB), pick an
 expiry (10 minutes, 1 hour or 1 day), the number of views allowed (1 to 100)
 and an optional password, then click **Create secure link**. Send the link to
