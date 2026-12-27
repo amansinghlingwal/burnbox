@@ -27,6 +27,10 @@ const DB = join(tmpdir(), `burnbox-e2e-${process.pid}-${Date.now()}.db`);
 export default defineConfig({
   testDir: '../tests/e2e',
   timeout: 60_000,
+  // CI machines have no GPU, so the shaders run in software and a frame can block
+  // for seconds. Wait longer there, and retry a test before calling it broken.
+  expect: { timeout: process.env.CI ? 15_000 : 5_000 },
+  retries: process.env.CI ? 2 : 0,
   workers: 1,
   reporter: 'list',
   use: {

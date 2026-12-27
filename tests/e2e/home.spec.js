@@ -277,14 +277,17 @@ test('the hero plays its entrance: headline rises and decrypts, then everything 
   await expect(title).toHaveText('Share secrets that burn after reading');
   await expect(page.locator('.hero-title .dc[data-s]')).toHaveCount(0, { timeout: 5000 });
   await expect(page.locator('.hero-sub .dc[data-s]')).toHaveCount(0);
-  const states = await page.evaluate(() => ['.hero-title .line > span', '.hero-action', '.hero-facts > div'].map((sel) => {
-    const cs = getComputedStyle(document.querySelector(sel));
-    return { sel, opacity: cs.opacity, transform: cs.transform };
-  }));
-  for (const s of states) {
-    expect(s.opacity, s.sel).toBe('1');
-    expect(['none', 'matrix(1, 0, 0, 1, 0, 0)'], s.sel).toContain(s.transform);
-  }
+  // The button and facts land just after the last letter does, so retry until they have.
+  await expect(async () => {
+    const states = await page.evaluate(() => ['.hero-title .line > span', '.hero-action', '.hero-facts > div'].map((sel) => {
+      const cs = getComputedStyle(document.querySelector(sel));
+      return { sel, opacity: cs.opacity, transform: cs.transform };
+    }));
+    for (const s of states) {
+      expect(s.opacity, s.sel).toBe('1');
+      expect(['none', 'matrix(1, 0, 0, 1, 0, 0)'], s.sel).toContain(s.transform);
+    }
+  }).toPass({ timeout: 10_000 });
   await expect(page.locator('body')).not.toHaveClass(/hero-await/);
 });
 
