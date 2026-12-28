@@ -1,5 +1,6 @@
-"""Cost and availability protections: egress (bandwidth) budgets and the cap on
-uploads buffered at once. See backend/app/budget.py and SECURITY_REVIEW.md (C1, C2)."""
+"""Cost and availability protections: egress (bandwidth) budgets, the upload
+allowance and the cap on uploads buffered at once. See backend/app/budget.py and
+SECURITY_REVIEW.md (C1, C2)."""
 
 import asyncio
 import os
@@ -7,7 +8,7 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 
-from app.budget import EgressBudget
+from app.budget import EgressBudget, UploadBudget
 from app.main import create_app
 from app.middleware import BodySizeLimitMiddleware
 
@@ -103,6 +104,90 @@ def test_budget_unit_sliding_window_and_sweep():
 def test_budget_rejects_bad_config():
     with pytest.raises(ValueError):
         EgressBudget(per_client_bytes=0, per_client_window=1, server_bytes=1, server_window=1)
+
+
+def test_a_day_of_small_reads_stays_small_in_memory():
+    clock = FakeClock()
+    b = budget(clock, client=10**9, server=10**9)
+    for _ in range(20_000):                         # spread over a day
+        clock.advance(4.32)
+        assert b.check("a", 10).allowed
+        b.record("a", 10)
+    assert b._server.total == 200_000
+    assert len(b._server.entries) <= 1441
+    assert len(b._clients["a"].entries) <= 1441
+
+
+# ---- uploads: an hourly allowance per visitor --------------------------------------------
+
+ME, SOMEONE_ELSE = {"X-Forwarded-For": "203.0.113.1"}, {"X-Forwarded-For": "203.0.113.2"}
+
+
+def upload(client, size, visitor=ME, **overrides):
+    return client.post("/api/pastes", json=make_body(ciphertext=b64(os.urandom(size)), **overrides), headers=visitor)
+
+
+def with_allowance(store, clock, limit, **kw):
+    allowance = UploadBudget(per_client_bytes=limit, window=3600, clock=clock)
+    return app_with(store, clock, budget(clock), upload_budget=allowance, trusted_proxy_count=1, **kw)
+
+
+def test_uploads_over_the_hourly_allowance_have_to_wait(store, clock):
+    c = with_allowance(store, clock, 100 * KB)
+    assert [upload(c, 40 * KB).status_code for _ in range(3)] == [201, 201, 429]
+    r = upload(c, 40 * KB)
+    assert r.json() == {"detail": "Upload limit reached for now. Try again later."}
+    assert 0 < int(r.headers["retry-after"]) <= 3600
+    assert upload(c, 40 * KB, SOMEONE_ELSE).status_code == 201   # everyone has their own
+    clock.advance(3601)
+    assert upload(c, 40 * KB).status_code == 201
+
+
+def test_a_refused_upload_uses_no_allowance(store, clock):
+    c = with_allowance(store, clock, 100 * KB, max_content_bytes=60 * KB, max_views=5)
+    assert upload(c, 70 * KB).status_code == 413
+    assert upload(c, 40 * KB, max_views=6).status_code == 422
+    store.max_total_bytes = 10 * KB
+    assert upload(c, 40 * KB).status_code == 503
+    store.max_total_bytes = None
+    assert [upload(c, 40 * KB).status_code for _ in range(3)] == [201, 201, 429]
+
+
+def test_the_allowance_comes_from_the_environment(store, monkeypatch):
+    monkeypatch.setenv("BURNBOX_CLIENT_UPLOAD_BYTES_PER_HOUR", str(100 * KB))
+    c = TestClient(create_app(store=store))
+    assert [upload(c, 60 * KB).status_code for _ in range(2)] == [201, 429]
+
+
+def test_without_the_setting_uploads_have_no_allowance(store, monkeypatch):
+    monkeypatch.delenv("BURNBOX_CLIENT_UPLOAD_BYTES_PER_HOUR", raising=False)
+    c = TestClient(create_app(store=store, create_limit=10_000))
+    assert {upload(c, 5000 * KB).status_code for _ in range(6)} == {201}
+
+
+def test_visitors_with_nothing_left_in_the_window_are_forgotten(clock):
+    b = UploadBudget(per_client_bytes=100, window=3600, clock=clock)
+    b.record("a", 60)
+    clock.advance(1800)
+    b.record("b", 60)
+    clock.advance(1801)
+    b.sweep()
+    assert set(b._clients) == {"b"}
+
+
+def test_a_link_nobody_could_open_in_time_is_refused(store, clock):
+    """Once the site has sent its daily amount, reads are refused until there is
+    room again. A link that expires before that would be dead from the start."""
+    c = app_with(store, clock, budget(clock, client=10_000 * KB, server=100 * KB), trusted_proxy_count=1)
+    pid = big_paste(c, 60 * KB)                      # ~80 KB on the wire
+    assert c.get(f"/api/pastes/{pid}").status_code == 200
+    clock.advance(23 * 3600)                         # room again in one hour
+    r = upload(c, 30 * KB, expires_in_seconds=1800)
+    assert r.status_code == 503
+    assert r.json() == {"detail": "Too much traffic right now. Try again later."}
+    assert 0 < int(r.headers["retry-after"]) <= 3600
+    assert upload(c, 30 * KB, expires_in_seconds=7200).status_code == 201   # outlives the wait
+    assert upload(c, 1 * KB, expires_in_seconds=1800).status_code == 201    # still fits today
 
 
 # ---- memory: uploads buffered at once ----------------------------------------------------

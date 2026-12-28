@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import re
 import secrets
@@ -28,7 +29,7 @@ from .middleware import (
     SafeAccessLogMiddleware,
     SecurityHeadersMiddleware,
 )
-from .budget import EgressBudget
+from .budget import EgressBudget, UploadBudget
 from .ratelimit import InMemorySlidingWindowLimiter, RateLimiter, client_ip
 from .schemas import (
     GCM_TAG_BYTES,
@@ -64,6 +65,7 @@ CLIENT_EGRESS_BYTES = 200 * 1024 * 1024            # per client IP...
 CLIENT_EGRESS_WINDOW_SECONDS = 3600                # ...per hour
 SERVER_EGRESS_BYTES = 20 * 1024 * 1024 * 1024      # whole server...
 SERVER_EGRESS_WINDOW_SECONDS = 86_400              # ...per day
+CLIENT_UPLOAD_WINDOW_SECONDS = 3600                # upload allowance per client IP and hour
 MAX_CONCURRENT_UPLOADS = 16
 
 
@@ -138,7 +140,9 @@ def _owner_view(info: PasteInfo) -> OwnerPaste:
     )
 
 
-async def _cleanup_loop(store: PasteStore, limiter: RateLimiter, interval: float, budget: EgressBudget | None = None) -> None:
+async def _cleanup_loop(
+    store: PasteStore, limiter: RateLimiter, interval: float, *budgets: EgressBudget | UploadBudget | None
+) -> None:
     while True:
         await asyncio.sleep(interval)
         try:
@@ -148,8 +152,9 @@ async def _cleanup_loop(store: PasteStore, limiter: RateLimiter, interval: float
             # Purge old page images (incl. deleted ciphertext) from the -wal file.
             await asyncio.to_thread(store.checkpoint)
             await limiter.sweep()
-            if budget is not None:
-                budget.sweep()
+            for budget in budgets:
+                if budget is not None:
+                    budget.sweep()
         except Exception:
             # Log only the exception type, never data.
             log.exception("cleanup: failed")
@@ -171,6 +176,7 @@ def create_app(
     max_content_bytes: int | None = None,
     max_expiry_seconds: int | None = None,
     max_views: int | None = None,
+    upload_budget: UploadBudget | None = None,
 ) -> FastAPI:
     if store is None:
         store = PasteStore(
@@ -188,6 +194,10 @@ def create_app(
             server_bytes=_int_from_env("BURNBOX_MAX_EGRESS_BYTES_PER_DAY", SERVER_EGRESS_BYTES, minimum=1),
             server_window=SERVER_EGRESS_WINDOW_SECONDS,
         )
+    if upload_budget is None:
+        allowance = _int_from_env("BURNBOX_CLIENT_UPLOAD_BYTES_PER_HOUR", None, minimum=1)
+        if allowance is not None:
+            upload_budget = UploadBudget(per_client_bytes=allowance, window=CLIENT_UPLOAD_WINDOW_SECONDS)
     if max_concurrent_uploads is None:
         max_concurrent_uploads = _int_from_env("BURNBOX_MAX_CONCURRENT_UPLOADS", MAX_CONCURRENT_UPLOADS, minimum=1)
     if max_content_bytes is None:
@@ -205,7 +215,7 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        task = asyncio.create_task(_cleanup_loop(store, rate_limiter, cleanup_interval, egress_budget))
+        task = asyncio.create_task(_cleanup_loop(store, rate_limiter, cleanup_interval, egress_budget, upload_budget))
         try:
             yield
         finally:
@@ -255,7 +265,7 @@ def create_app(
         return {"status": "ok"}
 
     @app.post("/api/pastes", status_code=status.HTTP_201_CREATED, response_model=CreatePasteResponse)
-    def create_paste(body: CreatePasteRequest) -> CreatePasteResponse:
+    def create_paste(body: CreatePasteRequest, request: Request) -> CreatePasteResponse:
         for field, limit in (("expires_in_seconds", max_expiry_seconds), ("max_views", max_views)):
             if getattr(body, field) > limit:
                 raise RequestValidationError(
@@ -263,26 +273,49 @@ def create_app(
         ciphertext = b64decode(body.ciphertext)
         if max_content_bytes is not None and len(ciphertext) > max_content_bytes + ENVELOPE_BYTES:
             raise HTTPException(status_code=413, detail="Payload too large")
-        paste_id = secrets.token_urlsafe(16)
-        owner_token = new_owner_token()
-        try:
-            store.create(
-                paste_id,
-                ciphertext=ciphertext,
-                iv=b64decode(body.iv),
-                salt=b64decode(body.salt) if body.salt is not None else None,
-                has_password=body.has_password,
-                expires_in_seconds=body.expires_in_seconds,
-                max_views=body.max_views,
-                owner_hash=hash_owner_token(owner_token),
-            )
-        except StorageFullError:
-            log.warning("create: storage quota reached")
+        # While the server-wide egress budget is spent, reads are refused. Don't
+        # hand out a link that would expire before anyone could open it.
+        with egress_budget.lock:
+            wait = egress_budget.server_wait(_wire_bytes(len(ciphertext)))
+        if wait > body.expires_in_seconds:
+            log.warning("create: server egress budget reached")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Storage is temporarily full. Try again later.",
-                headers={"Retry-After": STORAGE_FULL_RETRY_AFTER},
-            ) from None
+                detail="Too much traffic right now. Try again later.",
+                headers={"Retry-After": str(math.ceil(wait))},
+            )
+        client = client_ip(request.scope, trusted_proxy_count)
+        paste_id = secrets.token_urlsafe(16)
+        owner_token = new_owner_token()
+        with upload_budget.lock if upload_budget else contextlib.nullcontext():
+            if upload_budget:
+                decision = upload_budget.check(client, len(ciphertext))
+                if not decision.allowed:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail="Upload limit reached for now. Try again later.",
+                        headers={"Retry-After": decision.retry_after_header},
+                    )
+            try:
+                store.create(
+                    paste_id,
+                    ciphertext=ciphertext,
+                    iv=b64decode(body.iv),
+                    salt=b64decode(body.salt) if body.salt is not None else None,
+                    has_password=body.has_password,
+                    expires_in_seconds=body.expires_in_seconds,
+                    max_views=body.max_views,
+                    owner_hash=hash_owner_token(owner_token),
+                )
+            except StorageFullError:
+                log.warning("create: storage quota reached")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Storage is temporarily full. Try again later.",
+                    headers={"Retry-After": STORAGE_FULL_RETRY_AFTER},
+                ) from None
+            if upload_budget:
+                upload_budget.record(client, len(ciphertext))
         return CreatePasteResponse(id=paste_id, owner_token=owner_token)
 
     @app.get("/api/pastes/{paste_id}", response_model=PasteResponse)

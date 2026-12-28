@@ -1,4 +1,4 @@
-"""Byte budgets for data the server sends out (egress).
+"""Byte budgets for data the server sends out (egress) and takes in (uploads).
 
 Why: request-count rate limits alone don't bound bandwidth. One client can
 create a 7 MB paste with 100 views and read it 30 times a minute: ~300 MB a
@@ -11,6 +11,9 @@ Two sliding-window budgets are checked BEFORE a view is used up:
 
 A read that would go over either budget is refused (429 / 503 with
 Retry-After) and the paste keeps its view.
+
+Uploads can have an hourly allowance per client IP too, so that one visitor
+can't fill the storage for everyone (off unless it is configured).
 
 In-process, like the rate limiter: with several worker processes each has its
 own budget, so set the limits per process (the Docker image runs one worker).
@@ -38,8 +41,13 @@ class BudgetDecision:
         return str(max(1, math.ceil(self.retry_after)))
 
 
+# Entries closer together than this part of the window are merged (a minute for
+# a day), so many small reads can't fill the memory.
+MERGE_FRACTION = 1 / 1440
+
+
 class _Window:
-    """Bytes sent in the last `window` seconds, as (time, bytes) entries."""
+    """Bytes counted in the last `window` seconds, as (time, bytes) entries."""
 
     __slots__ = ("entries", "total")
 
@@ -51,14 +59,29 @@ class _Window:
         while self.entries and self.entries[0][0] <= cutoff:
             self.total -= self.entries.popleft()[1]
 
-    def retry_after(self, need: int, limit: int, now: float, window: float) -> float:
-        """Seconds until enough old entries expire for `need` more bytes to fit."""
+    def add(self, now: float, nbytes: int, window: float) -> None:
+        """Merged bytes leave the window together with the first of them, so at
+        most MERGE_FRACTION of the window too early."""
+        if self.entries and now - self.entries[-1][0] < window * MERGE_FRACTION:
+            first, merged = self.entries[-1]
+            self.entries[-1] = (first, merged + nbytes)
+        else:
+            self.entries.append((now, nbytes))
+        self.total += nbytes
+
+    def wait(self, need: int, limit: int, now: float, window: float) -> float:
+        """Seconds until `need` more bytes fit, 0 when they fit now. Something
+        larger than the whole limit fits when nothing else is in the window, so
+        no paste is ever unreadable."""
+        self.trim(now - window)
+        if not self.total or self.total + need <= limit:
+            return 0.0
         excess = self.total + need - limit
         freed = 0
         for t, n in self.entries:
             freed += n
             if freed >= excess:
-                return max(0.0, t + window - now)
+                return t + window - now
         return window
 
 
@@ -85,32 +108,61 @@ class EgressBudget:
         self.lock = threading.Lock()
 
     def check(self, client: str, nbytes: int) -> BudgetDecision:
-        """Would sending `nbytes` to `client` fit both budgets? Records nothing.
-        A single paste larger than a whole budget is still allowed when that
-        budget is otherwise empty, so no paste is ever unreadable."""
+        """Would sending `nbytes` to `client` fit both budgets? Records nothing."""
         now = self._clock()
-        self._server.trim(now - self.server_window)
         win = self._clients.get(client)
-        if win is not None:
-            win.trim(now - self.per_client_window)
-        used = win.total if win else 0
-        if used and used + nbytes > self.per_client_bytes:
-            return BudgetDecision(False, "client", win.retry_after(nbytes, self.per_client_bytes, now, self.per_client_window))
-        if self._server.total and self._server.total + nbytes > self.server_bytes:
-            return BudgetDecision(False, "server", self._server.retry_after(nbytes, self.server_bytes, now, self.server_window))
+        wait = win.wait(nbytes, self.per_client_bytes, now, self.per_client_window) if win else 0
+        if wait:
+            return BudgetDecision(False, "client", wait)
+        wait = self.server_wait(nbytes)
+        if wait:
+            return BudgetDecision(False, "server", wait)
         return BudgetDecision(True)
+
+    def server_wait(self, nbytes: int) -> float:
+        """Seconds until the server-wide budget has room for `nbytes`, 0 if it has."""
+        return self._server.wait(nbytes, self.server_bytes, self._clock(), self.server_window)
 
     def record(self, client: str, nbytes: int) -> None:
         now = self._clock()
-        win = self._clients.setdefault(client, _Window())
-        win.entries.append((now, nbytes))
-        win.total += nbytes
-        self._server.entries.append((now, nbytes))
-        self._server.total += nbytes
+        self._clients.setdefault(client, _Window()).add(now, nbytes, self.per_client_window)
+        self._server.add(now, nbytes, self.server_window)
 
     def sweep(self) -> None:
-        """Drop clients with nothing left in their window."""
-        now = self._clock()
         with self.lock:
-            for key in [k for k, w in self._clients.items() if (w.trim(now - self.per_client_window), w.total)[1] == 0]:
-                del self._clients[key]
+            _forget_idle(self._clients, self._clock() - self.per_client_window)
+
+
+class UploadBudget:
+    """Bytes one client may upload per window."""
+
+    def __init__(self, *, per_client_bytes: int, window: float, clock: Callable[[], float] = time.monotonic) -> None:
+        if per_client_bytes <= 0 or window <= 0:
+            raise ValueError("budgets and windows must be positive")
+        self.per_client_bytes = per_client_bytes
+        self.window = window
+        self._clock = clock
+        self._clients: dict[str, _Window] = {}
+        # Held across check + store + record so concurrent uploads can't overshoot.
+        self.lock = threading.Lock()
+
+    def check(self, client: str, nbytes: int) -> BudgetDecision:
+        """Would `nbytes` more from `client` fit? Records nothing."""
+        win = self._clients.get(client)
+        wait = win.wait(nbytes, self.per_client_bytes, self._clock(), self.window) if win else 0
+        return BudgetDecision(False, "client", wait) if wait else BudgetDecision(True)
+
+    def record(self, client: str, nbytes: int) -> None:
+        self._clients.setdefault(client, _Window()).add(self._clock(), nbytes, self.window)
+
+    def sweep(self) -> None:
+        with self.lock:
+            _forget_idle(self._clients, self._clock() - self.window)
+
+
+def _forget_idle(clients: dict[str, _Window], cutoff: float) -> None:
+    """Drop clients with nothing left in their window."""
+    for key, win in list(clients.items()):
+        win.trim(cutoff)
+        if not win.entries:
+            del clients[key]
