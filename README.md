@@ -139,7 +139,8 @@ the home page.
   paste.
 - **Clearing browser data** (or switching browser or device) removes the
   tokens. You then lose the ability to see or burn those links early; the links
-  themselves keep working until they are read or expire.
+  themselves keep working until they are read, expire or, on the public demo,
+  are reported.
 - **Shared computers:** anyone using the same browser profile can see this list
   and burn your links. They cannot read them.
 - **Lifetime:** after a paste is burned or expires, its content is wiped right
@@ -170,6 +171,12 @@ limited like reading (30 per minute) and creating (10 per minute).
 - the **key**, which is only in the URL fragment and never sent
 - the **password**, which never leaves the browser
 
+**On the public demo,** the company that hosts it sees what every web host
+sees. Dockhold's [privacy policy](https://app.dockhold.eu/legal) says it keeps
+access logs for 14 days: IP address, time and the address that was opened. That
+address contains a paste's id. It never contains the key, because browsers
+don't send the part after `#`.
+
 **Built-in protections:**
 
 | Risk | Protection |
@@ -181,6 +188,7 @@ limited like reading (30 per minute) and creating (10 per minute).
 | HTTPS downgrade (an attacker reading the key) | HSTS on every response. Effective only when served over HTTPS |
 | Abuse and DoS | Per-IP rate limits (10 creates and 30 reads per minute), enforced before the body is read; 10 MB body limit; a global storage quota |
 | Running up your hosting bill | Bandwidth budgets per IP (200 MiB/h) and for the whole server (20 GiB/day), checked before a view is used; at most 16 uploads buffered at once; container memory limit. See SECURITY_REVIEW.md, C1 and C2 |
+| Harmful files on the public demo | Smaller limits: 2 MB per upload, links for up to an hour and up to 5 views, 20 MB of uploads per IP an hour, 200 MB stored in total. Anyone who has a link can report it, which deletes its content at once |
 | Burned data recoverable from disk | SQLite `secure_delete` plus periodic WAL truncation |
 | Disguised file extensions | File names are stripped of path parts, control characters, and bidi and invisible characters |
 
@@ -207,8 +215,10 @@ The full audit, ranked by severity, is in
   and possibly in synced history. Open sensitive links in a private window.
 - **Reading is a one-shot.** If the paste allows one view, a reload or a
   closed tab means it is gone. A link opened by the wrong person (or a bot that
-  clicks buttons) burns it, and the intended recipient sees "already read".
-  That at least shows the link was intercepted.
+  clicks buttons) burns it, and the intended recipient sees "This paste is
+  gone". If it can't have expired yet, someone else has probably opened it.
+- **On the public demo, anyone who has a link can delete its content** with the
+  report page. They could use it up by opening it anyway.
 - **Your links list is per browser.** It is kept in `localStorage`; clearing
   site data loses it (see "Your links" in the README). Anyone with
   access to the same browser profile can burn your links early.
@@ -248,7 +258,7 @@ docker compose up -d --build
     drift from what is tested.
   - Serves `index.html` for `/p/<id>` and proxies `/api` to the backend.
   - Streams request bodies, so rate limits apply before an upload is read.
-  - Logs no request paths.
+  - Logs no request paths and no addresses.
 
 **Production checklist:**
 
@@ -261,6 +271,28 @@ docker compose up -d --build
    holds short-lived ciphertext.
 4. **Leave `BURNBOX_BIND=127.0.0.1`** unless the TLS proxy runs on another
    host.
+
+### One container (the public demo)
+
+Some hosts run only one container per app. The [Dockerfile](Dockerfile) in the
+repository root builds one image with nginx and the API server for them. The
+public demo uses it, with the limits in
+[deploy/public-site.settings](deploy/public-site.settings).
+
+```sh
+docker build -t burnbox-public .
+docker run --rm -p 127.0.0.1:8080:8080 -e DATA_DIR=/data -v burnbox-public:/data burnbox-public
+```
+
+- `DATA_DIR` must be a folder that survives a restart. Without it the container
+  stops and says so, because every link would be lost with the container.
+- `PORT` is the port nginx listens on (default 8080).
+- It expects one HTTPS proxy in front and takes the visitor's address from the
+  last entry of `X-Forwarded-For`. Without that proxy, visitors can fake their
+  address and get around the limits.
+- It runs with any user id, needs 256 MB of memory, and writes only to
+  `DATA_DIR` and `/tmp`.
+- When it is stopped, it lets open downloads finish for up to 40 seconds.
 
 ## Configuration
 
@@ -278,8 +310,26 @@ the server never holds keys. Never commit a real `.env`; it is in `.gitignore`.
 | `BURNBOX_DB` | `burnbox.db` (`/data/burnbox.db` in Docker) | SQLite file path |
 | `BURNBOX_HOST` / `BURNBOX_PORT` | `127.0.0.1` / `8000` | Listen address for `python -m app` (development) |
 
-Fixed limits: 10 MB request body; 10 creates and 30 reads per IP per minute
-(sliding window); pastes expire within 24 h; 1 to 100 views.
+The settings below make the limits smaller for a public site. Docker Compose
+doesn't pass them on. The one-container image takes them from
+[deploy/public-site.settings](deploy/public-site.settings), and a variable set
+on the host wins over that file.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BURNBOX_MAX_CONTENT_BYTES` | `7340032` (7 MiB) | Largest text or file. The page refuses more, and once this is set the server does too (`413`). |
+| `BURNBOX_MAX_EXPIRY_SECONDS` | `86400` (1 day) | Longest lifetime of a link, at least `600`. Over it: `422`. |
+| `BURNBOX_MAX_VIEWS` | `100` | Most views per link. Over it: `422`. |
+| `BURNBOX_REPORTS` | off | `1` adds the report page (`/report`) and `POST /api/reports`, which deletes a paste by its id. |
+| `BURNBOX_DEMO` | off | `1` says on the create page that this is a small public demo. |
+| `BURNBOX_CLIENT_UPLOAD_BYTES_PER_HOUR` | no limit | Encrypted bytes one client IP can upload per hour. Over it: `429`. |
+
+The page gets the first five when it is built, so changing one of them needs a
+new build. A restart is enough for the last one and for everything in the first
+table.
+
+Fixed limits: 10 creates, 30 reads and 10 reports per IP per minute (sliding
+window), and 10 MB per request.
 
 ## Development
 
@@ -295,8 +345,8 @@ npm run dev                              # http://localhost:5174, proxies /api
 ```
 
 Layout: `backend/` (FastAPI + SQLite), `frontend/` (Vite + vanilla JS),
-`tests/` (`backend`, `frontend`, `e2e`). Project rules for contributors and AI
-assistants are in [CLAUDE.md](CLAUDE.md).
+`deploy/` (the public demo), `tests/` (`backend`, `frontend`, `e2e`, `image`).
+Project rules for contributors and AI assistants are in [CLAUDE.md](CLAUDE.md).
 
 ## Running the tests
 
@@ -309,14 +359,18 @@ cd frontend; npm test
 
 # End-to-end: real backend + production build in a real browser (Playwright)
 cd frontend; npm run test:e2e
+
+# The one-container image, used the way its host runs it (needs Docker)
+docker build -t burnbox-public .
+python tests/image/check_image.py burnbox-public
 ```
 
 The end-to-end suite starts its own backend on port 8765, with a throwaway
 database, and `vite preview` on port 4175. It covers:
 
 - create on the page, then read once in a fresh browser context, then a second
-  context sees "already read". It also checks that the upload contained only
-  ciphertext and that no request ever carried the plaintext or the key.
+  context sees that the paste is gone. It also checks that the upload contained
+  only ciphertext and that no request ever carried the plaintext or the key.
 - password pastes created on the page, including a wrong-password retry
 - input validation on the page (empty content, short password) with nothing
   uploaded
@@ -324,6 +378,8 @@ database, and `vite preview` on port 4175. It covers:
 - pastes created directly through the API
 - a link without its key, which must not use up the view
 - the page's security headers
+- the public demo: its smaller limits, the report page, and "Try again" after a
+  failed open. It has its own backend (port 8766) and build (port 4176).
 
 It uses Playwright's Chromium (`npx playwright install chromium` if it isn't
 installed). To use an installed browser instead, set

@@ -12,6 +12,9 @@ token design behind the dashboard is reviewed in its own section below. The core
 zero-knowledge properties held up: the key and plaintext never reach the
 server, logs or storage.
 
+The public demo was reviewed on 2026-12-28, see
+[its own section](#public-demo-2026-12-28).
+
 | ID | Severity | Finding | Status |
 |----|----------|---------|--------|
 | M1 | Medium | No storage quota: disk can be filled | **Fixed** |
@@ -29,7 +32,10 @@ server, logs or storage.
 | I3 | Info | In-process rate limiter is per worker | Open (documented) |
 | C1 | Medium | No cap on bandwidth sent out: repeated reads of a large paste (cost to the operator) | **Fixed** (2026-12-01) |
 | C2 | Medium | Unbounded concurrent uploads buffered in memory: crash by many slow uploads | **Fixed** (2026-12-01) |
-| C3 | Low | Free file hosting for abuse (malware, illegal content) on your server and domain | Open (operational, see below) |
+| C3 | Low | Free file hosting for abuse (malware, illegal content) on your server and domain | Open (operational, see below), smaller on the public demo |
+| P1 | Low | nginx error lines held the visitor's address and a link's id | **Fixed** (2026-12-28) |
+| P2 | Low | A failed request cost the reader the key, and so the paste | **Fixed** (2026-12-28) |
+| P3 | Info | Ciphertext can lie in nginx's temporary files for a moment | Open |
 
 ---
 
@@ -271,7 +277,8 @@ encrypted, you cannot scan it, so burnbox could be used to pass around malware
 or illegal files under your domain. Your host may then receive abuse reports or
 suspend the account. Mitigations outside the code: publish a contact address for
 abuse reports, keep the 24 h expiry and view limits, and burn reported links
-(they can be deleted from the database by id).
+(they can be deleted from the database by id). The public demo has smaller
+limits and a report page, see [Public demo](#public-demo-2026-12-28).
 
 ### Already bounded (checked)
 - **Disk:** live ciphertext is capped (`BURNBOX_MAX_STORAGE_BYTES`, 1 GiB);
@@ -285,6 +292,78 @@ abuse reports, keep the 24 h expiry and view limits, and burn reported links
 - Set `BURNBOX_MAX_EGRESS_BYTES_PER_DAY` to what your plan includes.
 - Keep `TRUSTED_PROXY_COUNT` exact: too high lets clients spoof IPs and get a
   fresh per-IP budget each request (the server-wide budget still holds).
+
+---
+
+## Public demo (2026-12-28)
+
+Question asked: what changes when anyone on the internet can use burnbox without
+an account, on a free host with 256 MB of memory?
+
+### Smaller limits
+All of them are in `deploy/public-site.settings`: 2 MB per upload, links for up
+to an hour and up to 5 views, 200 MB stored in total, 50 MiB of downloads per IP
+an hour and 1 GiB a day for the whole site. The page and the server read the
+same file, and the server checks every limit itself.
+
+Two rules are new:
+- **Uploads per IP.** `UploadBudget` (`backend/app/budget.py`) allows 21 MiB of
+  ciphertext per IP an hour, enough for ten files of the full size. Before, one
+  visitor could fill the storage for everyone within a few minutes.
+- **No dead links.** When the daily download budget is used up, the server
+  refuses a new link that would expire before anyone could open it (`503`).
+
+To save memory, both budgets merge entries that lie close together. Bytes can
+therefore stop counting a little early: 2.5 seconds for an hourly budget, one
+minute for the daily one.
+
+**Tests:** `test_public_limits.py`, `test_cost_protection.py`,
+`tests/e2e/public-site.spec.js`.
+
+### Reports, and why they need no owner token
+`POST /api/reports` deletes a paste by its id alone. L3 removed an endpoint that
+did the same, so this is on purpose and only exists where `BURNBOX_REPORTS=1`:
+- Whoever knows the id can already use the paste up by opening it, at most 5
+  times on the public demo. Deleting it is no new power.
+- The people who need it are those who were sent something harmful. They don't
+  have the owner token.
+- The answer is the same whether the paste existed or not. 10 reports per IP a
+  minute, at most 1 KB each, and they never wait for an upload slot.
+- The browser drops the key from the pasted link and sends only the id. The
+  server refuses a request with anything else in it.
+
+**Trade-off:** someone who sees a link's id, for example in a proxy's log, can
+delete the paste.
+**Tests:** `test_reports.py`, `tests/frontend/link.test.js`,
+`tests/e2e/public-site.spec.js`.
+
+### P1: nginx error lines named visitors and links. Fixed
+**Issue:** the README promises that addresses and ids are never logged. nginx's
+access log keeps that promise, its error log didn't. A line such as "limiting
+connections" ends with the client's address and the request line, and for a read
+that includes the paste's id.
+**Fix:** `error_log stderr emerg` in both nginx configs. Only failures of nginx
+itself are logged.
+**Trade-off:** a problem with one request now shows only as a status code in the
+access log.
+**Tests:** `security-headers.test.js` checks both configs.
+`tests/image/check_image.py` makes nginx refuse a request and then searches the
+whole log for every id and address it used.
+
+### P2: A failed request cost the reader the paste. Fixed
+**Issue:** when the connection dropped or a limit was reached, the page told the
+reader to reload. The key had already been taken out of the address bar (see L1),
+so the reload couldn't decrypt anything, although no view had been used.
+**Fix:** a "Try again" button repeats the request with the key that is still in
+the tab's memory. The key is not stored anywhere else.
+**Tests:** `tests/e2e/public-site.spec.js` (lost connection, `429`, `503`, `500`).
+
+### P3: Ciphertext in nginx's temporary files. Open
+nginx puts a large upload or download into a file in `/tmp` until the transfer
+ends. With Docker Compose `/tmp` is memory. On the public demo it can be a disk,
+and nginx doesn't overwrite a file before it deletes it, as SQLite does here
+(L2). So the ciphertext of a burned paste can stay on that disk for a while.
+Without the key nobody can read it.
 
 ---
 
@@ -378,5 +457,5 @@ abuse reports, keep the 24 h expiry and view limits, and burn reported links
 | IV reuse | **None.** Every `encrypt()` draws a fresh 12-byte IV from `crypto.getRandomValues`, and 1,000 encryptions gave 1,000 unique IVs (test). Each content key encrypts one message, and each password-wrapping key, from a fresh salt, wraps one key. |
 | PBKDF2 iterations and salt | **OK.** PBKDF2-SHA-256 with 600,000 iterations, matching current OWASP guidance. The salt is 16 random bytes; `deriveKeyFromPassword` rejects anything under 16, and the server accepts 16 to 64. The derived key cannot be exported. |
 | Dependency CVEs | **Found and fixed (M4).** Python: none. |
-| Logs and analytics (final pass) | **Clean.** The frontend makes only same-origin `/api` requests: no analytics, beacons or third-party scripts, and no `console` logging. The backend has four log calls, all carrying only counts, route templates, status codes and timings. `test_full_flow_writes_no_secrets_to_any_log` captures every logger through create, read, owner list, burn and error paths and finds no id, owner token, ciphertext or IV. `opentelemetry-api` is installed as a FastAPI dependency, but it is the no-op API only: no SDK or exporter is installed, so nothing is sent. Remove it only if FastAPI stops requiring it. |
+| Logs and analytics (final pass) | **Clean.** The frontend makes only same-origin `/api` requests: no analytics, beacons or third-party scripts, and no `console` logging. The backend has six log calls, all carrying only counts, route templates, status codes and timings. `test_full_flow_writes_no_secrets_to_any_log` captures every logger through create, read, owner list, burn and error paths and finds no id, owner token, ciphertext or IV. `opentelemetry-api` is installed as a FastAPI dependency, but it is the no-op API only: no SDK or exporter is installed, so nothing is sent. Remove it only if FastAPI stops requiring it. |
 | CSP after the redesign (final pass) | **Holds.** The only addition is `font-src 'self'` for self-hosted fonts. `tests/e2e/csp.spec.js` runs against the production build on every page. Inline `<script>`, inline handlers, string `setTimeout`, inline `<style>` and `style` attributes, and external scripts, images, fonts and `fetch` are all refused, and the app itself causes no violations. |
