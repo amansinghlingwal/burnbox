@@ -20,7 +20,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Path, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .middleware import (
     BodySizeLimitMiddleware,
@@ -35,11 +35,13 @@ from .schemas import (
     GCM_TAG_BYTES,
     MAX_EXPIRES_SECONDS,
     MAX_VIEWS,
+    PASTE_ID_PATTERN,
     CreatePasteRequest,
     CreatePasteResponse,
     OwnerPaste,
     OwnerPastesResponse,
     PasteResponse,
+    ReportRequest,
     b64decode,
     b64url_encode,
 )
@@ -54,6 +56,7 @@ MIN_EXPIRY_LIMIT_SECONDS = 600  # the shortest lifetime the page offers
 # 4096 bytes (it holds the file name) before encrypting, then the GCM tag.
 ENVELOPE_BYTES = 5 + 4096 + GCM_TAG_BYTES
 REQUEST_JSON_BYTES = 1024  # the JSON around the ciphertext in an upload
+REPORT_BODY_BYTES = 1024
 MAX_STORAGE_BYTES = 1024 * 1024 * 1024  # 1 GiB of live ciphertext
 CLEANUP_INTERVAL_SECONDS = 60
 CREATE_LIMIT_PER_MINUTE = 10
@@ -82,8 +85,15 @@ def _int_from_env(name: str, default: int | None, *, minimum: int, maximum: int 
         raise ValueError(f"{name} must be an integer {allowed}")
     return value
 
-# secrets.token_urlsafe(16) -> 128 random bits -> 22 base64url chars.
-PasteId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{22}$")]
+
+def _flag_from_env(name: str) -> bool:
+    raw = os.environ.get(name, "").strip()
+    if raw not in ("", "0", "1"):
+        raise ValueError(f"{name} must be 1 or 0")
+    return raw == "1"
+
+
+PasteId = Annotated[str, Path(pattern=PASTE_ID_PATTERN)]
 
 NOT_FOUND = "Paste not found"
 
@@ -177,6 +187,7 @@ def create_app(
     max_expiry_seconds: int | None = None,
     max_views: int | None = None,
     upload_budget: UploadBudget | None = None,
+    reports: bool | None = None,
 ) -> FastAPI:
     if store is None:
         store = PasteStore(
@@ -207,6 +218,8 @@ def create_app(
             "BURNBOX_MAX_EXPIRY_SECONDS", MAX_EXPIRES_SECONDS, minimum=MIN_EXPIRY_LIMIT_SECONDS, maximum=MAX_EXPIRES_SECONDS)
     if max_views is None:
         max_views = _int_from_env("BURNBOX_MAX_VIEWS", MAX_VIEWS, minimum=1, maximum=MAX_VIEWS)
+    if reports is None:
+        reports = _flag_from_env("BURNBOX_REPORTS")
     if max_content_bytes is not None:
         # Base64 grows the ciphertext by 4/3. A longer body can't be valid, so
         # it is refused before it is read.
@@ -230,7 +243,12 @@ def create_app(
     #   access log -> security headers -> rate limit -> body size limit -> app
     # - Headers wrap everything, so 413/429 responses get them too.
     # - The rate limit runs before any body bytes are read.
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=max_body_bytes, max_concurrent=max_concurrent_uploads)
+    app.add_middleware(
+        BodySizeLimitMiddleware,
+        max_bytes=max_body_bytes,
+        max_concurrent=max_concurrent_uploads,
+        small_bodies={"/api/reports": REPORT_BODY_BYTES},
+    )
     app.add_middleware(
         RateLimitMiddleware,
         limiter=rate_limiter,
@@ -240,6 +258,7 @@ def create_app(
             # Owner endpoints: same limits as reading and creating.
             RateLimitRule("GET", re.compile(r"/api/owner/pastes/?"), "owner-read", read_limit),
             RateLimitRule("DELETE", re.compile(r"/api/owner/pastes/[^/]+"), "owner-burn", create_limit),
+            RateLimitRule("POST", re.compile(r"/api/reports/?"), "report", create_limit),
         ],
         window_seconds=rate_window,
         trusted_proxy_count=trusted_proxy_count,
@@ -354,7 +373,14 @@ def create_app(
         )
 
     # There is deliberately no unauthenticated DELETE /api/pastes/{id}: burning
-    # early requires the owner token (see SECURITY_REVIEW.md, L3).
+    # early requires the owner token (see SECURITY_REVIEW.md, L3). A public site
+    # can turn on reports, which let anyone who has a link delete its content.
+    if reports:
+        @app.post("/api/reports", status_code=status.HTTP_202_ACCEPTED, response_class=Response)
+        def report(body: ReportRequest) -> Response:
+            # The same answer whether or not the link still worked.
+            store.delete(body.id)
+            return Response(status_code=status.HTTP_202_ACCEPTED)
 
     @app.get("/api/owner/pastes", response_model=OwnerPastesResponse)
     def list_owned(request: Request) -> OwnerPastesResponse:

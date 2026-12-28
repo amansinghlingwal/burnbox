@@ -14,6 +14,8 @@ MIN_SALT_BYTES = 16
 MAX_SALT_BYTES = 64
 MAX_EXPIRES_SECONDS = 86_400
 MAX_VIEWS = 100
+# secrets.token_urlsafe(16) -> 128 random bits -> 22 base64url chars.
+PASTE_ID_PATTERN = r"^[A-Za-z0-9_-]{22}$"
 
 # Standard base64 or base64url, padding optional.
 _B64_RE = re.compile(r"^[A-Za-z0-9+/_-]*={0,2}$")
@@ -78,6 +80,13 @@ class CreatePasteRequest(BaseModel):
         if not self.has_password and self.salt is not None:
             raise ValueError("salt must be omitted when has_password is false")
         return self
+
+
+class ReportRequest(BaseModel):
+    """A link's id, never the link itself: that could carry the key."""
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr = Field(pattern=PASTE_ID_PATTERN)
 
 
 class CreatePasteResponse(BaseModel):

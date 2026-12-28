@@ -294,7 +294,8 @@ class PasteStore:
         return self._transaction(run)
 
     def delete(self, paste_id: str) -> bool:
-        """Burn a paste without an owner check (internal and test use only)."""
+        """Burn a paste without an owner check. Used for reports: whoever has a
+        link may delete what it holds."""
         def run(conn):
             return conn.execute(
                 _TOMBSTONE + " AND status = 'active'", (BURNED, paste_id)

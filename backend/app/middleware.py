@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -33,9 +34,13 @@ class BodySizeLimitMiddleware:
     - A Content-Length over the limit is rejected before reading any body bytes.
     - Bodies without Content-Length (chunked) are read chunk by chunk and rejected
       as soon as the running total passes the limit.
+    - Paths in `small_bodies` have their own, small limit and take no upload slot,
+      so they still work while uploads keep the server busy.
     """
 
-    def __init__(self, app: ASGIApp, max_bytes: int, max_concurrent: int = 16) -> None:
+    def __init__(
+        self, app: ASGIApp, max_bytes: int, max_concurrent: int = 16, small_bodies: Mapping[str, int] | None = None
+    ) -> None:
         if max_concurrent <= 0:
             raise ValueError("max_concurrent must be positive")
         self.app = app
@@ -46,12 +51,15 @@ class BodySizeLimitMiddleware:
         # the rest get a quick 503 with Retry-After.
         self.max_concurrent = max_concurrent
         self.in_flight = 0
+        self.small_bodies = dict(small_bodies or {})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
+        small = self.small_bodies.get(scope.get("path", "").rstrip("/"))
+        limit = self.max_bytes if small is None else small
         headers = dict(scope.get("headers") or [])
         content_length = headers.get(b"content-length")
         if content_length is not None:
@@ -60,23 +68,26 @@ class BodySizeLimitMiddleware:
             except ValueError:
                 await _send_json(send, 400, "Invalid Content-Length")
                 return
-            if declared > self.max_bytes:
+            if declared > limit:
                 await _send_json(send, 413, "Payload too large")
                 return
 
         if scope["method"] not in ("POST", "PUT", "PATCH"):
             await self.app(scope, receive, send)
             return
+        if small is not None:
+            await self._buffered(scope, receive, send, limit)
+            return
         if self.in_flight >= self.max_concurrent:
             await _send_json(send, 503, "Server busy. Try again shortly.", [(b"retry-after", b"5")])
             return
         self.in_flight += 1
         try:
-            await self._buffered(scope, receive, send)
+            await self._buffered(scope, receive, send, limit)
         finally:
             self.in_flight -= 1
 
-    async def _buffered(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _buffered(self, scope: Scope, receive: Receive, send: Send, limit: int) -> None:
         # Read the body up to the limit, then replay it to the app.
         chunks: list[bytes] = []
         total = 0
@@ -87,7 +98,7 @@ class BodySizeLimitMiddleware:
                 return
             chunk = message.get("body", b"")
             total += len(chunk)
-            if total > self.max_bytes:
+            if total > limit:
                 await _send_json(send, 413, "Payload too large")
                 return
             chunks.append(chunk)
