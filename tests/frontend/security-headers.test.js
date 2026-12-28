@@ -65,12 +65,8 @@ describe('page security headers', () => {
   });
 });
 
-describe('nginx deployment config', async () => {
+describe('nginx header lines', async () => {
   const { nginxHeaderLines } = await import('../../frontend/scripts/nginx-headers.mjs');
-  const nginxConf = readFileSync(
-    fileURLToPath(new URL('../../frontend/nginx.conf', import.meta.url)),
-    'utf8',
-  );
 
   it('generates one add_header ... always line per security header', () => {
     const lines = nginxHeaderLines();
@@ -86,18 +82,43 @@ describe('nginx deployment config', async () => {
     expect(() => nginxHeaderLines({ X: '$request_uri' })).toThrow();
     expect(() => nginxHeaderLines({ 'Bad Name': 'x' })).toThrow();
   });
+});
 
+/** An nginx config without its comments. */
+const nginxConfig = (path) =>
+  readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8').replace(/(^|\s)#.*$/gm, '');
+const COMPOSE = nginxConfig('frontend/nginx.conf');
+const PUBLIC_SITE = nginxConfig('deploy/nginx.conf');
+
+describe.each([
+  ['docker-compose', COMPOSE],
+  ['the public site', PUBLIC_SITE],
+])('nginx config of %s', (_, conf) => {
   it('applies the headers to the app and asset locations', () => {
-    const includes = nginxConf.match(/include \/etc\/nginx\/snippets\/security-headers\.conf;/g) || [];
+    const includes = conf.match(/include \/etc\/nginx\/snippets\/security-headers\.conf;/g) || [];
     expect(includes).toHaveLength(2);
-    expect(nginxConf).toMatch(/location \/ \{[^}]*try_files \$uri \/index\.html;/); // SPA fallback for /p/<id>
+    expect(conf).toMatch(/location \/ \{[^}]*try_files \$uri \/index\.html;/); // SPA fallback for /p/<id>
   });
 
-  it('never logs request paths and streams bodies to the backend', () => {
-    const logFormat = /log_format burnbox ([^;]+);/.exec(nginxConf)[1];
-    expect(logFormat).not.toMatch(/\$request\b|\$request_uri|\$uri|\$args|\$query_string|\$http_referer/);
-    expect(nginxConf).toMatch(/access_log \/dev\/stdout burnbox;/);
-    expect(nginxConf).toMatch(/proxy_request_buffering off;/);
-    expect(nginxConf).toMatch(/proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;/);
+  it('never logs request paths or addresses', () => {
+    const logFormat = /log_format burnbox ([^;]+);/.exec(conf)[1];
+    expect(logFormat).not.toMatch(/\$request\b|\$request_uri|\$uri|\$args|\$query_string|\$http_|addr|forwarded/);
+    expect(conf.match(/access_log [^;]+;/g)).toEqual(['access_log /dev/stdout burnbox;']);
+    // nginx puts the visitor's address and the request line, with a link's id,
+    // into its error lines. Only failures of nginx itself may be logged.
+    expect(conf.match(/error_log [^;]+;/g)).toEqual([expect.stringMatching(/^error_log \S+ emerg;$/)]);
+  });
+});
+
+describe('whose address the server sees', () => {
+  it('docker-compose: nginx adds the address it sees to the list', () => {
+    expect(COMPOSE).toMatch(/proxy_request_buffering off;/);
+    expect(COMPOSE).toMatch(/proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;/);
+  });
+
+  it("the public site: only the entry the host's proxy wrote, the last one", () => {
+    expect(PUBLIC_SITE).toMatch(/real_ip_header X-Forwarded-For;/);
+    expect(PUBLIC_SITE).toMatch(/real_ip_recursive off;/);
+    expect(PUBLIC_SITE).toMatch(/proxy_set_header X-Forwarded-For \$remote_addr;/);
   });
 });

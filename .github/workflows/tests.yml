@@ -53,3 +53,12 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+
+  # The public site's image, built and then used with the limits of its host.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t burnbox-public .
+      - run: python3 tests/image/check_image.py burnbox-public
