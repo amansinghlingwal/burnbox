@@ -342,8 +342,9 @@ delete the paste.
 access log keeps that promise, its error log didn't. A line such as "limiting
 connections" ends with the client's address and the request line, and for a read
 that includes the paste's id.
-**Fix:** `error_log stderr emerg` in both nginx configs. Only failures of nginx
-itself are logged.
+**Fix:** `error_log stderr emerg` for everything that handles requests, in both
+nginx configs. Failures of nginx itself, such as a crashed worker, are still
+logged.
 **Trade-off:** a problem with one request now shows only as a status code in the
 access log.
 **Tests:** `security-headers.test.js` checks both configs.
@@ -355,8 +356,11 @@ whole log for every id and address it used.
 reader to reload. The key had already been taken out of the address bar (see L1),
 so the reload couldn't decrypt anything, although no view had been used.
 **Fix:** a "Try again" button repeats the request with the key that is still in
-the tab's memory. The key is not stored anywhere else.
-**Tests:** `tests/e2e/public-site.spec.js` (lost connection, `429`, `503`, `500`).
+the tab's memory. The key is not stored anywhere else. When the connection drops
+while the paste is on its way, that view is used up, and the page says so. Trying
+again then helps if the link allows more views.
+**Tests:** `tests/e2e/public-site.spec.js` (no connection, a connection that
+drops halfway, `429`, `503`, `502`).
 
 ### P3: Ciphertext in nginx's temporary files. Open
 nginx puts a large upload or download into a file in `/tmp` until the transfer

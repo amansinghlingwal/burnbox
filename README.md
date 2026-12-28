@@ -186,9 +186,9 @@ don't send the part after `#`.
 | Key leaking through Referer | Fragments are never sent; `no-referrer` is set everywhere; no third-party resources |
 | Injected or third-party scripts | Strict CSP: `default-src 'none'`, `script-src 'self'`, no inline code; `frame-ancestors 'none'` blocks clickjacking |
 | HTTPS downgrade (an attacker reading the key) | HSTS on every response. Effective only when served over HTTPS |
-| Abuse and DoS | Per-IP rate limits (10 creates and 30 reads per minute), enforced before the body is read; 10 MB body limit; a global storage quota |
-| Running up your hosting bill | Bandwidth budgets per IP (200 MiB/h) and for the whole server (20 GiB/day), checked before a view is used; at most 16 uploads buffered at once; container memory limit. See SECURITY_REVIEW.md, C1 and C2 |
-| Harmful files on the public demo | Smaller limits: 2 MB per upload, links for up to an hour and up to 5 views, 20 MB of uploads per IP an hour, 200 MB stored in total. Anyone who has a link can report it, which deletes its content at once |
+| Abuse and DoS | Per-IP rate limits (10 creates and 30 reads per minute), checked before the API server reads the body; a body limit (10 MB by default); a global storage quota |
+| Running up your hosting bill | Bandwidth budgets per IP (200 MiB/h by default) and for the whole server (20 GiB/day by default), checked before a view is used; a cap on uploads buffered at once; container memory limit. See SECURITY_REVIEW.md, C1 and C2 |
+| Abuse of the public demo | Smaller limits: 2 MB per upload, links for up to an hour and up to 5 views, 20 MB of uploads and 50 MB of downloads per IP an hour, 1 GB of downloads a day and 200 MB stored in total. Anyone who has a link can report it, which deletes its content at once |
 | Burned data recoverable from disk | SQLite `secure_delete` plus periodic WAL truncation |
 | Disguised file extensions | File names are stripped of path parts, control characters, and bidi and invisible characters |
 
@@ -305,7 +305,7 @@ the server never holds keys. Never commit a real `.env`; it is in `.gitignore`.
 | `TRUSTED_PROXY_COUNT` | `1` in Compose, `0` otherwise | Number of proxies in front of the backend that append to `X-Forwarded-For`. Only when it is above 0 is that header used for rate limiting. Set it to exactly your number of proxies: too high lets clients spoof their IP; too low makes everyone share one limit. |
 | `BURNBOX_MAX_STORAGE_BYTES` | `1073741824` (1 GiB) | Cap on ciphertext held by live pastes. Creates get `503` when full. |
 | `BURNBOX_CLIENT_EGRESS_BYTES_PER_HOUR` | `209715200` (200 MiB) | Bytes one client IP can download per hour. Over it: `429`, the paste keeps its view. |
-| `BURNBOX_MAX_EGRESS_BYTES_PER_DAY` | `21474836480` (20 GiB) | Bytes the whole server sends per day. Set it to what your host includes; over it: `503`. |
+| `BURNBOX_MAX_EGRESS_BYTES_PER_DAY` | `21474836480` (20 GiB) | Bytes the whole server sends per day. Set it to what your host includes; over it: `503`. New links that would expire before there is room again get `503` too. |
 | `BURNBOX_MAX_CONCURRENT_UPLOADS` | `16` | Uploads buffered in memory at once; extra ones get a quick `503`. |
 | `BURNBOX_DB` | `burnbox.db` (`/data/burnbox.db` in Docker) | SQLite file path |
 | `BURNBOX_HOST` / `BURNBOX_PORT` | `127.0.0.1` / `8000` | Listen address for `python -m app` (development) |
