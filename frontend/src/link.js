@@ -14,6 +14,7 @@
 import { base64urlDecode, base64urlEncode } from './crypto.js';
 
 const ID_RE = /^\/p\/([A-Za-z0-9_-]{22})\/?$/;
+const BARE_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
 const KEY_BYTES = 32;
 const WRAPPED_KEY_BYTES = 48; // 32-byte key + 16-byte GCM tag
@@ -23,6 +24,20 @@ const IV_BYTES = 12;
 export function parsePastePath(pathname) {
   const m = ID_RE.exec(pathname);
   return m ? m[1] : null;
+}
+
+/**
+ * The paste id in something a person pasted: a link of this site, with or
+ * without its key, or the bare id. The key is dropped here.
+ * @returns {{id: string} | {problem: 'other-site' | 'not-a-link'}}
+ */
+export function pasteIdFromLink(text, host) {
+  const link = text.replace(/\s/g, '').split(/[?#]/)[0];
+  if (BARE_ID_RE.test(link)) return { id: link };
+  const m = /^(?:https?:\/\/)?([^/]*)(\/.*)$/i.exec(link);
+  const id = m && parsePastePath(m[2]);
+  if (!id) return { problem: 'not-a-link' };
+  return !m[1] || m[1].toLowerCase() === host.toLowerCase() ? { id } : { problem: 'other-site' };
 }
 
 export function buildFragment({ key, wrappedKey, wrapIv }) {

@@ -6,6 +6,7 @@
 // reopened from here; a paste can only be watched and burned early.
 
 import { h, show } from './dom.js';
+import { LIMITS } from './limits.js';
 import { forgetOwnerToken, loadOwnerTokens, storageAvailable } from './owners.js';
 
 const CONCURRENCY = 4;
@@ -85,7 +86,8 @@ export function mountDashboard(root) {
     { class: 'note dash-note' },
     'This list lives only in this browser. Clearing your browser data (or using another browser) ' +
       'removes it, and you lose the ability to burn these links early. The links themselves keep ' +
-      'working until they are read or expire. burnbox never stores the links or their keys, so ' +
+      `working until they are read${LIMITS.reports ? ', expire or are reported' : ' or expire'}. ` +
+      'burnbox never stores the links or their keys, so ' +
       'they cannot be reopened from here.',
   );
 
@@ -208,7 +210,11 @@ function createCard({ id, token }) {
     const st = effectiveStatus(paste);
     if (st !== el.dataset.status) render();
     if (st === 'active') timeLeft.textContent = `Expires in ${formatRemaining(Date.parse(paste.expires_at) - Date.now())}`;
-    else if (st === 'burned') timeLeft.textContent = 'Burned: its content has been deleted.';
+    else if (st === 'burned') {
+      timeLeft.textContent = LIMITS.reports && paste.views < paste.max_views
+        ? 'Burned early, by you or after a report. Its content has been deleted.'
+        : 'Burned: its content has been deleted.';
+    }
     else if (st === 'expired') timeLeft.textContent = `Expired ${fmtDate(paste.expires_at)}`;
   }
 

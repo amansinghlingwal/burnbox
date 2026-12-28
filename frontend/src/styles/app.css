@@ -358,3 +358,7 @@ button.danger:hover { background: var(--accent-soft); }
 /* white on #b23a10 is 6.0:1, on hover 7.2:1 (WCAG AA needs 4.5:1) */
 button.danger.strong { background: #b23a10; color: #fff; }
 button.danger.strong:hover { background: #9e320c; }
+
+/* ---- report page: /report ------------------------------------------------------------ */
+
+.report-target { overflow-wrap: anywhere; }

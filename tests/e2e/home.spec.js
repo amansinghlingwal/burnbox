@@ -73,6 +73,9 @@ test('a private copy shows nothing of the public demo', async ({ page }) => {
   await page.goto('/new');
   await expect(page.getByRole('heading', { name: 'Share a secret' })).toBeVisible();
   await expect(page.getByText(/public demo/)).toHaveCount(0);
+  await expect(page.getByRole('contentinfo').getByRole('link', { name: /Report/ })).toHaveCount(0);
+  await page.goto('/report');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Share secrets that burn after reading');
 });
 
 test('home page fits a 360px-wide phone without sideways scrolling', async ({ browser }) => {

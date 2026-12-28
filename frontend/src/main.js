@@ -3,16 +3,27 @@
 
 import { mountCreate } from './create.js';
 import { mountDashboard } from './dashboard.js';
+import { h } from './dom.js';
 import { mountHome } from './home.js';
 import { webglAvailable } from './intro/gl.js';
 import { readIntroFlags, shouldShowIntro } from './intro/should-show.js';
+import { LIMITS } from './limits.js';
 import { parsePastePath } from './link.js';
+import { mountReport } from './report.js';
 import { mountThreatModel } from './threat-model.js';
 import { mountInvalid, mountView } from './view.js';
 
 const root = document.querySelector('#app');
 const { pathname } = window.location;
 const id = parsePastePath(pathname);
+
+if (LIMITS.reports) {
+  document.querySelector('.site-footer nav').append(
+    id
+      ? h('a', { href: `/report#${id}`, text: 'Report this link' })
+      : h('a', { href: '/report', text: 'Report a link' }),
+  );
+}
 
 // Mark the current page in the navigation.
 for (const a of document.querySelectorAll('.site-nav a, .site-footer a')) {
@@ -31,6 +42,8 @@ if (id || pathname.startsWith('/p/')) {
   mountDashboard(root);
 } else if (pathname === '/threat-model' || pathname === '/threat-model/') {
   mountThreatModel(root);
+} else if (LIMITS.reports && (pathname === '/report' || pathname === '/report/')) {
+  mountReport(root);
 } else {
   mountHome(root);
   maybeStartIntro();

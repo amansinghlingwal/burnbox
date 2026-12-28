@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parsePastePath, buildFragment, parseFragment } from '../../frontend/src/link.js';
+import { parsePastePath, pasteIdFromLink, buildFragment, parseFragment } from '../../frontend/src/link.js';
 import {
   generateKey,
   encrypt,
@@ -12,6 +12,36 @@ import {
 } from '../../frontend/src/crypto.js';
 
 const ID = 'AbCdEfGhIjKlMnOpQrStUv'; // 22 chars
+
+describe('pasteIdFromLink (what people paste into the report page)', () => {
+  const HOST = 'burnbox.example';
+
+  it.each([
+    ['a full link', `https://${HOST}/p/${ID}#c2VjcmV0`],
+    ['a link without its key', `https://${HOST}/p/${ID}`],
+    ['a link without https://', `${HOST}/p/${ID}#c2VjcmV0`],
+    ['a link with spaces and line breaks', `  https://${HOST}/p/\r\n ${ID}#c2Vj\ncmV0 `],
+    ['a link in capital letters', `HTTPS://BurnBox.Example/p/${ID}`],
+    ['a link with a tracking tail', `https://${HOST}/p/${ID}/?utm_source=mail#c2VjcmV0`],
+    ['the path alone', `/p/${ID}`],
+    ['the id alone', ID],
+  ])('finds the id in %s, and drops the key', (_, text) => {
+    expect(pasteIdFromLink(text, HOST)).toEqual({ id: ID });
+  });
+
+  it.each([
+    [`https://other.example/p/${ID}`, 'other-site'],
+    [`https://${HOST}.other.example/p/${ID}`, 'other-site'],
+    [`https://${HOST}:8443/p/${ID}`, 'other-site'],
+    ['', 'not-a-link'],
+    ['#c2VjcmV0', 'not-a-link'],
+    ['c2VjcmV0'.repeat(6), 'not-a-link'],
+    [`https://${HOST}/new`, 'not-a-link'],
+    [`https://${HOST}/p/${ID}x`, 'not-a-link'],
+  ])('%j: %s', (text, problem) => {
+    expect(pasteIdFromLink(text, HOST)).toEqual({ problem });
+  });
+});
 
 describe('parsePastePath', () => {
   it('extracts a valid id', () => {
