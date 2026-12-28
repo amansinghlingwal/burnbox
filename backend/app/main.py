@@ -31,6 +31,9 @@ from .middleware import (
 from .budget import EgressBudget
 from .ratelimit import InMemorySlidingWindowLimiter, RateLimiter, client_ip
 from .schemas import (
+    GCM_TAG_BYTES,
+    MAX_EXPIRES_SECONDS,
+    MAX_VIEWS,
     CreatePasteRequest,
     CreatePasteResponse,
     OwnerPaste,
@@ -44,6 +47,12 @@ from .store import PasteInfo, PasteStore, StorageFullError
 log = logging.getLogger("burnbox")
 
 MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_CONTENT_BYTES = 7 * 1024 * 1024  # the page's own limit; a lower one can be set
+MIN_EXPIRY_LIMIT_SECONDS = 600  # the shortest lifetime the page offers
+# What the browser adds to the content: a 5-byte prefix and a header of up to
+# 4096 bytes (it holds the file name) before encrypting, then the GCM tag.
+ENVELOPE_BYTES = 5 + 4096 + GCM_TAG_BYTES
+REQUEST_JSON_BYTES = 1024  # the JSON around the ciphertext in an upload
 MAX_STORAGE_BYTES = 1024 * 1024 * 1024  # 1 GiB of live ciphertext
 CLEANUP_INTERVAL_SECONDS = 60
 CREATE_LIMIT_PER_MINUTE = 10
@@ -58,16 +67,17 @@ SERVER_EGRESS_WINDOW_SECONDS = 86_400              # ...per day
 MAX_CONCURRENT_UPLOADS = 16
 
 
-def _int_from_env(name: str, default: int, *, minimum: int) -> int:
+def _int_from_env(name: str, default: int | None, *, minimum: int, maximum: int | None = None) -> int | None:
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
+    allowed = f">= {minimum}" if maximum is None else f"from {minimum} to {maximum}"
     try:
         value = int(raw)
     except ValueError:
-        raise ValueError(f"{name} must be an integer >= {minimum}") from None
-    if value < minimum:
-        raise ValueError(f"{name} must be an integer >= {minimum}")
+        raise ValueError(f"{name} must be an integer {allowed}") from None
+    if value < minimum or (maximum is not None and value > maximum):
+        raise ValueError(f"{name} must be an integer {allowed}")
     return value
 
 # secrets.token_urlsafe(16) -> 128 random bits -> 22 base64url chars.
@@ -158,6 +168,9 @@ def create_app(
     rate_window: float = RATE_WINDOW_SECONDS,
     egress_budget: EgressBudget | None = None,
     max_concurrent_uploads: int | None = None,
+    max_content_bytes: int | None = None,
+    max_expiry_seconds: int | None = None,
+    max_views: int | None = None,
 ) -> FastAPI:
     if store is None:
         store = PasteStore(
@@ -177,6 +190,18 @@ def create_app(
         )
     if max_concurrent_uploads is None:
         max_concurrent_uploads = _int_from_env("BURNBOX_MAX_CONCURRENT_UPLOADS", MAX_CONCURRENT_UPLOADS, minimum=1)
+    if max_content_bytes is None:
+        max_content_bytes = _int_from_env("BURNBOX_MAX_CONTENT_BYTES", None, minimum=1, maximum=MAX_CONTENT_BYTES)
+    if max_expiry_seconds is None:
+        max_expiry_seconds = _int_from_env(
+            "BURNBOX_MAX_EXPIRY_SECONDS", MAX_EXPIRES_SECONDS, minimum=MIN_EXPIRY_LIMIT_SECONDS, maximum=MAX_EXPIRES_SECONDS)
+    if max_views is None:
+        max_views = _int_from_env("BURNBOX_MAX_VIEWS", MAX_VIEWS, minimum=1, maximum=MAX_VIEWS)
+    if max_content_bytes is not None:
+        # Base64 grows the ciphertext by 4/3. A longer body can't be valid, so
+        # it is refused before it is read.
+        longest = (max_content_bytes + ENVELOPE_BYTES + 2) // 3 * 4 + REQUEST_JSON_BYTES
+        max_body_bytes = min(max_body_bytes, longest)
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -231,12 +256,19 @@ def create_app(
 
     @app.post("/api/pastes", status_code=status.HTTP_201_CREATED, response_model=CreatePasteResponse)
     def create_paste(body: CreatePasteRequest) -> CreatePasteResponse:
+        for field, limit in (("expires_in_seconds", max_expiry_seconds), ("max_views", max_views)):
+            if getattr(body, field) > limit:
+                raise RequestValidationError(
+                    [{"loc": ("body", field), "msg": f"Input should be less than or equal to {limit}"}])
+        ciphertext = b64decode(body.ciphertext)
+        if max_content_bytes is not None and len(ciphertext) > max_content_bytes + ENVELOPE_BYTES:
+            raise HTTPException(status_code=413, detail="Payload too large")
         paste_id = secrets.token_urlsafe(16)
         owner_token = new_owner_token()
         try:
             store.create(
                 paste_id,
-                ciphertext=b64decode(body.ciphertext),
+                ciphertext=ciphertext,
                 iv=b64decode(body.iv),
                 salt=b64decode(body.salt) if body.salt is not None else None,
                 has_password=body.has_password,

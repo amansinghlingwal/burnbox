@@ -13,6 +13,7 @@ GCM_TAG_BYTES = 16
 MIN_SALT_BYTES = 16
 MAX_SALT_BYTES = 64
 MAX_EXPIRES_SECONDS = 86_400
+MAX_VIEWS = 100
 
 # Standard base64 or base64url, padding optional.
 _B64_RE = re.compile(r"^[A-Za-z0-9+/_-]*={0,2}$")
@@ -47,7 +48,7 @@ class CreatePasteRequest(BaseModel):
     salt: StrictStr | None = None
     has_password: StrictBool
     expires_in_seconds: StrictInt = Field(ge=1, le=MAX_EXPIRES_SECONDS)
-    max_views: StrictInt = Field(ge=1, le=100)
+    max_views: StrictInt = Field(ge=1, le=MAX_VIEWS)
 
     @field_validator("ciphertext")
     @classmethod
