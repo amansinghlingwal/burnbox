@@ -5,7 +5,7 @@
 // which is shown to the sender once and never sent to the server.
 
 import { fileToBytes, textToBytes } from './crypto.js';
-import { formatBytes, formatWait, h, show } from './dom.js';
+import { formatBytes, formatWait, h, retryAfter, show } from './dom.js';
 import { LIMITS, LIMIT_TEXTS } from './limits.js';
 import { saveOwnerToken } from './owners.js';
 import { encodeFilePayload, encodeTextPayload } from './payload.js';
@@ -222,7 +222,7 @@ function renderForm(root) {
 }
 
 function uploadError(res) {
-  const wait = formatWait(Number.parseInt(res.headers.get('Retry-After') || '', 10));
+  const wait = formatWait(retryAfter(res));
   switch (res.status) {
     case 413:
       return TOO_LARGE;

@@ -128,7 +128,7 @@ test('home page → create → dashboard → burn → the link reports already r
   await recipient.goto(link);
   await recipient.getByRole('button', { name: 'Open paste' }).click();
   await expect(recipient.getByRole('heading', { name: 'This paste is gone' })).toBeVisible();
-  await expect(recipient.getByText(/already read or has expired/)).toBeVisible();
+  await expect(recipient.getByText(/already opened, has expired or was removed\./)).toBeVisible();
   await expect(recipient.getByText('burn me from the dashboard')).toHaveCount(0);
 
   await recipientCtx.close();

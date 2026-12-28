@@ -21,8 +21,13 @@ export function show(root, ...children) {
   root.replaceChildren(h('main', { class: 'card' }, ...children));
 }
 
-export function showMessage(root, title, body, tone = 'info') {
-  show(root, h('h1', { text: title }), h('p', { class: `note ${tone}`, text: body }));
+export function showMessage(root, title, body, tone = 'info', ...extra) {
+  show(root, h('h1', { text: title }), h('p', { class: `note ${tone}`, text: body }), ...extra);
+}
+
+/** Seconds from a response's Retry-After header, NaN without one. */
+export function retryAfter(res) {
+  return Number.parseInt(res.headers.get('Retry-After') || '', 10);
 }
 
 /** A Retry-After value in words: "30 seconds", "about 4 minutes", "a minute". */

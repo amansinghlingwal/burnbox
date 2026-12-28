@@ -74,7 +74,7 @@ test('create a paste in the UI, read it once, then it is already read', async ({
   const page2 = await second.newPage();
   await openLink(page2, link);
   await expect(page2.getByRole('heading', { name: 'This paste is gone' })).toBeVisible();
-  await expect(page2.getByText(/already read or has expired/)).toBeVisible();
+  await expect(page2.getByText(/already opened, has expired or was removed\./)).toBeVisible();
   await expect(page2.getByText('correct horse')).toHaveCount(0);
   await second.close();
 });
@@ -90,6 +90,42 @@ test('API-created paste: readable once, then already read', async ({ browser, re
     await ctx.close();
   }
 });
+
+// A failed request must not lose the paste. Reloading can't help, because the
+// key is already gone from the address bar.
+for (const [problem, answer, message] of [
+  ['the connection drops', (route) => route.abort(), 'Check your connection and try again.'],
+  [
+    'a limit is reached',
+    (route) => route.fulfill({ status: 429, headers: { 'Retry-After': '30' }, json: {} }),
+    'Please wait 30 seconds and try again. The paste has not been opened.',
+  ],
+  [
+    'the site is busy for a long time',
+    (route) => route.fulfill({ status: 503, headers: { 'Retry-After': '2400' }, json: {} }),
+    'Please wait about 40 minutes and try again. The paste has not been opened, but it may expire before then.',
+  ],
+  [
+    'the server has a problem',
+    (route) => route.fulfill({ status: 502, body: 'Bad gateway' }),
+    'The server returned an error (502). Please try again in a moment.',
+  ],
+]) {
+  test(`when ${problem}, the paste can be opened again in the same tab`, async ({ page, request }) => {
+    const paste = await createPaste(request, { text: 'still there', maxViews: 1 });
+    await page.route('**/api/pastes/*', answer, { times: 1 });
+    await openLink(page, paste.link);
+    await expect(page.getByText(message)).toBeVisible();
+    // The key is held in memory only.
+    expect(page.url()).not.toContain('#');
+    const stored = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state]));
+    expect(stored).not.toContain(paste.fragment);
+
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByLabel('Paste contents')).toHaveText('still there');
+    expect(page.url()).not.toContain('#');
+  });
+}
 
 test('password paste created in the UI needs the password; a wrong one can be retried', async ({ browser }) => {
   const senderCtx = await browser.newContext();

@@ -8,11 +8,11 @@ import { base64urlDecode, decrypt, unwrapContentKey } from './crypto.js';
 import { parseFragment } from './link.js';
 import { decodePayload } from './payload.js';
 import { createWiper, wipeOnPageHide } from './wipe.js';
-import { formatBytes, formatWait, h, show, showMessage } from './dom.js';
+import { formatBytes, formatWait, h, retryAfter, show, showMessage } from './dom.js';
 
 const GONE_TITLE = 'This paste is gone';
 const GONE_BODY =
-  'This paste was already read or has expired. Pastes are deleted from the server ' +
+  'This paste was already opened, has expired or was removed. Pastes are deleted from the server ' +
   'after their last allowed view or when their time runs out, and cannot be recovered.';
 
 // ---------------------------------------------------------------------------
@@ -57,7 +57,6 @@ export function mountView(root, id) {
 
   // Ask before fetching: fetching uses up a view. This also keeps link
   // previewers and scanners that run scripts from burning the paste.
-  const openButton = h('button', { class: 'primary', type: 'button', text: 'Open paste' });
   show(
     root,
     h('h1', { text: 'You received a burnbox paste' }),
@@ -66,16 +65,26 @@ export function mountView(root, id) {
         'Opening it counts as a view. It may be deleted from the server right after, ' +
         'so save anything you need.',
     }),
-    openButton,
+    openButton('Open paste', root, id, fragment, wiper),
   );
-  openButton.addEventListener('click', () => {
-    openButton.disabled = true;
-    openButton.textContent = 'Opening…';
+}
+
+/** Used again after a failed request. A reload could not help: the key is gone
+ * from the address bar and lives only in this tab's memory. */
+function openButton(text, root, id, fragment, wiper) {
+  const button = h('button', { class: 'primary', type: 'button', text });
+  button.addEventListener('click', () => {
+    button.disabled = true;
+    button.textContent = 'Opening…';
     fetchPaste(root, id, fragment, wiper);
   });
+  return button;
 }
 
 async function fetchPaste(root, id, fragment, wiper) {
+  const failed = (title, body, tone) =>
+    showMessage(root, title, body, tone, openButton('Try again', root, id, fragment, wiper));
+
   let res;
   try {
     res = await fetch(`/api/pastes/${encodeURIComponent(id)}`, {
@@ -85,7 +94,7 @@ async function fetchPaste(root, id, fragment, wiper) {
       referrerPolicy: 'no-referrer',
     });
   } catch {
-    showMessage(root, 'Could not reach the server', 'Check your connection and reload the page.', 'error');
+    failed('Could not reach the server', 'Check your connection and try again.', 'error');
     return;
   }
 
@@ -95,17 +104,21 @@ async function fetchPaste(root, id, fragment, wiper) {
   }
   if (res.status === 429 || res.status === 503) {
     // Rate or bandwidth limit: nothing was opened and the link still works.
-    const wait = Number.parseInt(res.headers.get('Retry-After') || '', 10);
-    showMessage(
-      root,
+    const wait = retryAfter(res);
+    failed(
       res.status === 429 ? 'Too many requests' : 'Busy right now',
-      `Please wait ${formatWait(wait)} and reload. The paste has not been opened.`,
+      `Please wait ${formatWait(wait)} and try again. The paste has not been opened` +
+        (wait >= 90 ? ', but it may expire before then.' : '.'),
       'warn',
     );
     return;
   }
   if (!res.ok) {
-    showMessage(root, 'Something went wrong', `The server returned an error (${res.status}).`, 'error');
+    failed(
+      'Something went wrong',
+      `The server returned an error (${res.status}). Please try again in a moment.`,
+      'error',
+    );
     return;
   }
 
