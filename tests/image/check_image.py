@@ -3,9 +3,10 @@
     docker build -t burnbox-public .
     python tests/image/check_image.py burnbox-public
 
-The container gets what the host gives it, 256 MB and a quarter of a processor,
-plus a read-only disk and a user id it doesn't know. Needs Docker and nothing
-else, and takes a minute or two.
+The container gets a quarter of a processor, as on the host, and 210 of the
+host's 256 MB, so that some are left over. Its disk is read-only, and it runs
+under a user id it doesn't know. Needs Docker and nothing else, and takes a
+minute or two.
 """
 
 import base64
@@ -71,7 +72,8 @@ def read(id, **how):
 
 def wait_until_up():
     global port
-    for _ in range(300):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and docker("inspect", "-f", "{{.State.Running}}", NAME).strip() == "true":
         try:
             port = int(docker("port", NAME, "3000", ok=False).split(":")[-1])
             if call("GET", "/api/health")[0] == 200:
@@ -101,10 +103,11 @@ def without_storage_it_says_what_to_do():
 
 
 def it_starts():
-    docker("run", "--rm", "--user", "0", "-v", f"{NAME}:/data", IMAGE, "python", "-c", "import os; os.chmod('/data', 0o777)")
-    docker("run", "-d", "--name", NAME, "--memory", "256m", "--memory-swap", "256m", "--cpus", "0.25",
+    # Without "nocopy" Docker would give the empty volume the image's rights again at every start.
+    docker("run", "--rm", "--user", "0", "-v", f"{NAME}:/data:nocopy", IMAGE, "python", "-c", "import os; os.chmod('/data', 0o777)")
+    docker("run", "-d", "--name", NAME, "--memory", "210m", "--memory-swap", "210m", "--cpus", "0.25",
            "--read-only", "-v", "/tmp", "--user", "12345:12345", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-           "-v", f"{NAME}:/data", "-e", "DATA_DIR=/data", "-e", "PORT=3000", "-p", "127.0.0.1::3000", IMAGE)
+           "-v", f"{NAME}:/data:nocopy", "-e", "DATA_DIR=/data", "-e", "PORT=3000", "-p", "127.0.0.1::3000", IMAGE)
     began = time.monotonic()
     wait_until_up()
     return f"{time.monotonic() - began:.1f} s"
@@ -152,11 +155,12 @@ def visitors_are_counted_one_by_one():
 
 
 def an_early_refusal_reaches_the_visitor():
-    """After 10 uploads in a minute the server refuses the next ones unread, and
-    nginx has to pass that on although it is still sending."""
-    answers = [call("POST", "/api/pastes", paste(size=FULL_SIZE), visitor="203.0.113.7")[0] for _ in range(20)]
-    assert answers[:10] == [201] * 10, answers
-    assert answers[10:].count(429) >= 9, answers  # one in a few hundred still ends as 502
+    """After 10 uploads in a minute the server refuses the next ones unread.
+    nginx is still sending then, and sometimes can only say that it is busy."""
+    answers = [call("POST", "/api/pastes", paste(size=FULL_SIZE), visitor="203.0.113.7") for _ in range(20)]
+    codes = [status for status, _, _ in answers]
+    assert codes[:10] == [201] * 10 and set(codes[10:]) <= {429, 503} and codes.count(429) >= 8, codes
+    assert all(int(headers["Retry-After"]) > 0 for _, headers, _ in answers[10:])
 
 
 def slow_uploads_block_only_their_sender():
@@ -184,8 +188,7 @@ def a_full_load_fits_into_the_memory():
         opens = [pool.submit(read, id) for id, _ in links * 5]
         uploads = [pool.submit(call, "POST", "/api/pastes", big) for _ in range(8)]
         opened, uploaded = ([job.result()[0] for job in jobs] for jobs in (opens, uploads))
-    assert set(opened) <= {200, 503}, opened
-    assert set(uploaded) <= {201, 502, 503} and uploaded.count(502) <= 1, uploaded
+    assert set(opened) <= {200, 503} and set(uploaded) <= {201, 503}, (opened, uploaded)
     # "Busy" must not cost an open: what was refused can still be opened.
     for id, _ in links:
         while (status := read(id)[0]) == 200:

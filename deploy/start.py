@@ -21,9 +21,10 @@ NGINX_CONF = Path("/tmp/nginx.conf")
 # the middle of sending, and the visitor only sees "error 502".
 API_SOCKET = "/tmp/burnbox-api.sock"
 
-# The container has 256 MB, and each open of a full-size file needs a few of
-# them for a moment. The 24th request at once gets a quick 503.
-MAX_REQUESTS = 24
+# The container has 256 MB, and each open of a full-size file needs about 7 of
+# them for a moment. With this limit a full load took 183 MB in all. The 16th
+# request at once gets a quick 503.
+MAX_REQUESTS = 16
 
 # nginx ends its open transfers on SIGQUIT and cuts them off on SIGTERM.
 # Windows, where only the tests run, has no SIGQUIT.
