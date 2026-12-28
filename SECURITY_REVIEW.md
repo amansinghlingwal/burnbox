@@ -302,9 +302,10 @@ an account, on a free host with 256 MB of memory?
 
 ### Smaller limits
 All of them are in `deploy/public-site.settings`: 2 MB per upload, links for up
-to an hour and up to 5 views, 200 MB stored in total, 50 MiB of downloads per IP
-an hour and 1 GiB a day for the whole site. The page and the server read the
-same file, and the server checks every limit itself.
+to an hour and up to 5 views, 200 MB stored in total, 20 MiB of downloads per IP
+an hour and 1 GiB a day for the whole site, so one visitor can't use up the day
+for everyone. The page and the server read the same file, and the server checks
+every limit itself.
 
 Two rules are new:
 - **Uploads per IP.** `UploadBudget` (`backend/app/budget.py`) allows 21 MiB of

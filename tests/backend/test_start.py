@@ -46,6 +46,12 @@ def test_the_server_knows_every_setting_and_accepts_its_value(store, monkeypatch
     create_app(store=store)
 
 
+def test_one_visitor_cannot_use_up_the_days_downloads():
+    settings = start.with_settings(SETTINGS, {})
+    all_day = 24 * int(settings["BURNBOX_CLIENT_EGRESS_BYTES_PER_HOUR"])
+    assert all_day < int(settings["BURNBOX_MAX_EGRESS_BYTES_PER_DAY"]) / 2
+
+
 def test_nginx_lets_the_largest_upload_through():
     settings = start.with_settings(SETTINGS, {})
     largest = (int(settings["BURNBOX_MAX_CONTENT_BYTES"]) + 4117 + 2) // 3 * 4 + 1024

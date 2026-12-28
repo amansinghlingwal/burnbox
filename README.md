@@ -188,7 +188,7 @@ don't send the part after `#`.
 | HTTPS downgrade (an attacker reading the key) | HSTS on every response. Effective only when served over HTTPS |
 | Abuse and DoS | Per-IP rate limits (10 creates and 30 reads per minute), checked before the API server reads the body; a body limit (10 MB by default); a global storage quota |
 | Running up your hosting bill | Bandwidth budgets per IP (200 MiB/h by default) and for the whole server (20 GiB/day by default), checked before a view is used; a cap on uploads buffered at once; container memory limit. See SECURITY_REVIEW.md, C1 and C2 |
-| Abuse of the public demo | Smaller limits: 2 MB per upload, links for up to an hour and up to 5 views, 20 MB of uploads and 50 MB of downloads per IP an hour, 1 GB of downloads a day and 200 MB stored in total. Anyone who has a link can report it, which deletes its content at once |
+| Abuse of the public demo | Smaller limits: 2 MB per upload, links for up to an hour and up to 5 views, 20 MB of uploads and 20 MB of downloads per IP an hour, 1 GB of downloads a day and 200 MB stored in total. Anyone who has a link can report it, which deletes its content at once |
 | Burned data recoverable from disk | SQLite `secure_delete` plus periodic WAL truncation |
 | Disguised file extensions | File names are stripped of path parts, control characters, and bidi and invisible characters |
 
