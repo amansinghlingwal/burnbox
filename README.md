@@ -5,6 +5,10 @@ encrypted **in your browser** before upload. The server stores only ciphertext
 it cannot decrypt, and deletes it after the last allowed view or when it
 expires.
 
+**Try it: [burnbox-5e81c0.dockhold.app](https://burnbox-5e81c0.dockhold.app).**
+This is a small public demo on a free host. Files can be up to 2 MB, and links
+last for up to an hour and up to 5 views. It may go offline without notice.
+
 | What the server can see | Opening a paste |
 |---|---|
 | <img src="docs/app-desktop.png" width="560" alt="Home page section showing everything the server stores for a paste: id, ciphertext, IV, expiry and view counts"> | <img src="docs/app-phone.png" width="180" alt="A decrypted paste on a phone, with a warning that this may have been the last view"> |
