@@ -132,7 +132,12 @@ async function fetchPaste(root, id, fragment, wiper) {
       hasPassword: data.has_password === true,
     };
   } catch {
-    showMessage(root, 'Something went wrong', 'The server sent an unexpected response.', 'error');
+    failed(
+      'The paste did not arrive in full',
+      'The connection may have dropped on the way. That can use up a view. ' +
+        'If the link allows more, you can try again.',
+      'error',
+    );
     return;
   }
 

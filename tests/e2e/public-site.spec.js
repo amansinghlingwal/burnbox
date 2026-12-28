@@ -2,7 +2,9 @@
 // the limits and turns on the report page.
 
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { test, expect } from '@playwright/test';
 import { createPaste, createViaUi } from './helpers.js';
 
@@ -93,10 +95,26 @@ for (const [status, retryAfter, message] of [
 
 // ---- a paste that could not be opened ---------------------------------------------------
 
+/** Sends the start of an answer, then drops the connection. */
+async function breakOff(route) {
+  const server = createServer((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': 1000, 'Access-Control-Allow-Origin': '*' });
+    res.write('{"ciphertext":"AAAA', () => res.destroy());
+    server.close();
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  await route.continue({ url: `http://127.0.0.1:${server.address().port}/` });
+}
+
 // A failed request must not lose the paste. Reloading can't help, because the
 // key is already gone from the address bar.
 for (const [problem, answer, message] of [
   ['the connection drops', (route) => route.abort(), 'Check your connection and try again.'],
+  [
+    'the connection drops halfway through the paste',
+    breakOff,
+    'The connection may have dropped on the way. That can use up a view. If the link allows more, you can try again.',
+  ],
   [
     'a limit is reached',
     (route) => route.fulfill({ status: 429, headers: { 'Retry-After': '30' }, json: {} }),
