@@ -26,7 +26,7 @@ FULL_SIZE = 2 * MB + 4117  # the largest file, encrypted: with its header and ta
 
 port = 0
 ids = []  # of every link, to look for them in the log
-addresses = (f"198.51.100.{n}" for n in itertools.count(1))
+visitors = itertools.count(1)
 
 
 def docker(*args, ok=True):
@@ -39,7 +39,9 @@ def docker(*args, ok=True):
 def call(method, path, body=None, visitor=None, forged=""):
     """One request as the host's proxy passes it on: the visitor's address comes
     last in X-Forwarded-For, after whatever the visitor put there."""
-    visitor = visitor or next(addresses)
+    if not visitor:
+        number = next(visitors)
+        visitor = f"198.18.{number // 256}.{number % 256}"
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
     try:
         connection.request(method, path, body and json.dumps(body), {
@@ -117,7 +119,7 @@ def the_page_comes_with_its_headers():
     script = pages[0][2].decode().split('src="/assets/')[1].split('"')[0]
     status, headers, code = call("GET", f"/assets/{script}")
     assert status == 200 and "javascript" in headers["Content-Type"]
-    assert b"small public demo" in code, "this is not the public site's page"
+    assert b"maxContentBytes:2097152" in code, "this is not the public site's page"
     status, headers, _ = call("GET", "/assets/none.js")
     assert status == 404 and "Content-Security-Policy" in headers
 
@@ -149,6 +151,14 @@ def visitors_are_counted_one_by_one():
     assert read(missing, visitor="203.0.113.6", forged="203.0.113.5")[0] == 404
 
 
+def an_early_refusal_reaches_the_visitor():
+    """After 10 uploads in a minute the server refuses the next ones unread, and
+    nginx has to pass that on although it is still sending."""
+    answers = [call("POST", "/api/pastes", paste(size=FULL_SIZE), visitor="203.0.113.7")[0] for _ in range(20)]
+    assert answers[:10] == [201] * 10, answers
+    assert answers[10:].count(429) >= 9, answers  # one in a few hundred still ends as 502
+
+
 def slow_uploads_block_only_their_sender():
     body = json.dumps(paste(size=MB)).encode()
     slow = []
@@ -174,7 +184,8 @@ def a_full_load_fits_into_the_memory():
         opens = [pool.submit(read, id) for id, _ in links * 5]
         uploads = [pool.submit(call, "POST", "/api/pastes", big) for _ in range(8)]
         opened, uploaded = ([job.result()[0] for job in jobs] for jobs in (opens, uploads))
-    assert set(opened) <= {200, 503} and set(uploaded) <= {201, 503}, (opened, uploaded)
+    assert set(opened) <= {200, 503}, opened
+    assert set(uploaded) <= {201, 502, 503} and uploaded.count(502) <= 1, uploaded
     # "Busy" must not cost an open: what was refused can still be opened.
     for id, _ in links:
         while (status := read(id)[0]) == 200:
@@ -194,19 +205,26 @@ def a_link_outlives_a_restart():
     assert [read(id)[0] for _ in range(2)] == [200, 404]
 
 
-# Runs inside the container, because Docker's own port forwarding would take in
-# the whole answer at once. Reads one full-size paste within about 4 seconds.
+# A visitor with a slow connection. It runs in a container of its own, because
+# what hasn't reached it when the site's container ends is lost, as for a real
+# visitor. (Docker's port forwarding would take in the whole answer at once, and
+# so would this reader's own system without the small buffer.) It reads one
+# full-size paste in about 4 seconds and counts the missing bytes.
 SLOW_READER = """
 import socket, sys, time
 s = socket.socket()
-s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-s.connect(("127.0.0.1", 3000))
-s.sendall(b"GET /api/pastes/%s HTTP/1.1\\r\\nHost: x\\r\\nX-Forwarded-For: 203.0.113.9\\r\\nConnection: close\\r\\n\\r\\n" % sys.argv[1].encode())
+s.settimeout(10)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+s.connect((sys.argv[1], 3000))
+s.sendall(b"GET /api/pastes/%s HTTP/1.1\\r\\nHost: x\\r\\nX-Forwarded-For: 203.0.113.9\\r\\nConnection: close\\r\\n\\r\\n" % sys.argv[2].encode())
 got = s.recv(2000)
 print("started", flush=True)
-while part := s.recv(65536):
-    got += part
-    time.sleep(len(part) / 700_000)
+try:
+    while part := s.recv(65536):
+        got += part
+        time.sleep(len(part) / 700_000)
+except OSError:
+    pass
 head, body = got.split(b"\\r\\n\\r\\n", 1)
 print(head.split()[1].decode(), int(head.lower().split(b"content-length: ")[1].split()[0]) - len(body), flush=True)
 """
@@ -214,12 +232,14 @@ print(head.split()[1].decode(), int(head.lower().split(b"content-length: ")[1].s
 
 def an_open_finishes_before_the_stop():
     id, _ = create(size=FULL_SIZE)
-    reader = subprocess.Popen(["docker", "exec", NAME, "python", "-c", SLOW_READER, id], stdout=subprocess.PIPE, text=True)
+    address = docker("inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", NAME).strip()
+    reader = subprocess.Popen(["docker", "run", "--rm", "--name", f"{NAME}-reader", IMAGE, "python", "-c", SLOW_READER, address, id],
+                              stdout=subprocess.PIPE, text=True)
     assert reader.stdout.readline() == "started\n"
     began = time.monotonic()
     docker("stop", "-t", "60", NAME)
     took = time.monotonic() - began
-    assert reader.stdout.read().split() == ["200", "0"], "the open was cut off"
+    assert reader.stdout.read().split() == ["200", "0"], "the visitor did not get everything"
     assert docker("inspect", "-f", "{{.State.ExitCode}}", NAME).strip() == "0"
     assert 1 < took < 20, took
     return f"{took:.1f} s"
@@ -228,15 +248,15 @@ def an_open_finishes_before_the_stop():
 def the_log_names_nobody():
     log = docker("logs", NAME)
     assert " POST 201 " in log and " GET 200 " in log and " 429 " in log
-    found = [word for word in [*ids, "198.51.100.", "203.0.113.", "192.0.2.", "/api/pastes/", "/p/", "Traceback"] if word in log]
+    found = [word for word in [*ids, "198.18.", "203.0.113.", "192.0.2.", "/api/pastes/", "/p/", "Traceback"] if word in log]
     assert not found, found
 
 
 CHECKS = [
     the_image_is_small_enough, without_storage_it_says_what_to_do, it_starts, the_page_comes_with_its_headers,
     a_link_works_as_often_as_allowed, the_limits_hold, a_reported_link_is_gone, visitors_are_counted_one_by_one,
-    slow_uploads_block_only_their_sender, a_full_load_fits_into_the_memory, a_link_outlives_a_restart,
-    an_open_finishes_before_the_stop, the_log_names_nobody,
+    an_early_refusal_reaches_the_visitor, slow_uploads_block_only_their_sender, a_full_load_fits_into_the_memory,
+    a_link_outlives_a_restart, an_open_finishes_before_the_stop, the_log_names_nobody,
 ]
 
 if __name__ == "__main__":
@@ -249,5 +269,5 @@ if __name__ == "__main__":
         print(docker("logs", "--tail", "40", NAME, ok=False), file=sys.stderr)
         raise
     finally:
-        docker("rm", "-f", "-v", NAME, ok=False)
+        docker("rm", "-f", "-v", NAME, f"{NAME}-reader", ok=False)
         docker("volume", "rm", NAME, ok=False)

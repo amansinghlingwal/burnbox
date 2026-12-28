@@ -87,8 +87,8 @@ describe('nginx header lines', async () => {
 /** An nginx config without its comments. */
 const nginxConfig = (path) =>
   readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8').replace(/(^|\s)#.*$/gm, '');
-const COMPOSE = nginxConfig('frontend/nginx.conf');
-const PUBLIC_SITE = nginxConfig('deploy/nginx.conf');
+const COMPOSE = nginxConfig('frontend/nginx.conf'); // goes into the http part of the image's own config
+const [PUBLIC_MAIN, PUBLIC_SITE] = nginxConfig('deploy/nginx.conf').split(/^http \{$/m);
 
 describe.each([
   ['docker-compose', COMPOSE],
@@ -106,8 +106,12 @@ describe.each([
     expect(conf.match(/access_log [^;]+;/g)).toEqual(['access_log /dev/stdout burnbox;']);
     // nginx puts the visitor's address and the request line, with a link's id,
     // into its error lines. Only failures of nginx itself may be logged.
-    expect(conf.match(/error_log [^;]+;/g)).toEqual([expect.stringMatching(/^error_log \S+ emerg;$/)]);
+    expect(conf.match(/error_log [^;]+;/g)).toEqual(['error_log stderr emerg;']);
   });
+});
+
+it('the public site logs a crashed nginx worker, which has no request in its line', () => {
+  expect(PUBLIC_MAIN.match(/error_log [^;]+;/g)).toEqual(['error_log stderr alert;']);
 });
 
 describe('whose address the server sees', () => {

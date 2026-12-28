@@ -7,17 +7,22 @@ public-site.settings, and a variable set on the host wins over that file.
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NGINX_CONF = Path("/tmp/nginx.conf")
 
-# The container has 256 MB. Each open of a full-size file needs a few MB for a
-# moment, so more requests than this at once get a quick 503.
+# A file instead of a port. The API can refuse an upload before it has read it
+# ("wait 40 seconds"). On a port, closing the connection then cuts nginx off in
+# the middle of sending, and the visitor only sees "error 502".
+API_SOCKET = "/tmp/burnbox-api.sock"
+
+# The container has 256 MB, and each open of a full-size file needs a few of
+# them for a moment. The 24th request at once gets a quick 503.
 MAX_REQUESTS = 24
 
 # nginx ends its open transfers on SIGQUIT and cuts them off on SIGTERM.
@@ -43,10 +48,6 @@ def port_from(env: dict[str, str]) -> int:
     return int(value)
 
 
-def api_port_for(port: int) -> int:
-    return 8000 if port != 8000 else 8001
-
-
 def storage_dir(env: dict[str, str]) -> Path:
     folder = Path(env.get("DATA_DIR") or "/no-app-storage")
     probe = folder / ".write-test"
@@ -61,22 +62,26 @@ def storage_dir(env: dict[str, str]) -> Path:
     return folder
 
 
-def nginx_config(template: str, port: int, api_port: int) -> str:
-    conf = template.replace("@PORT@", str(port)).replace("@API_PORT@", str(api_port))
+def nginx_config(template: str, port: int) -> str:
+    conf = template.replace("@PORT@", str(port)).replace("@API_SOCKET@", API_SOCKET)
     if left := re.search(r"@\w+@", conf):
         raise ValueError(f"{left[0]} in nginx.conf has no value")
     return conf
 
 
-def wait_until_healthy(url: str, api: subprocess.Popen, seconds: float) -> bool:
-    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def wait_until_healthy(where: str, api: subprocess.Popen, seconds: float) -> bool:
     deadline = time.monotonic() + seconds
     while api.poll() is None and time.monotonic() < deadline:
-        try:
-            with direct.open(url, timeout=2):
-                return True
-        except OSError:
-            time.sleep(0.1)
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(2)
+            try:
+                connection.connect(where)
+                connection.sendall(b"GET /api/health HTTP/1.1\r\nHost: api\r\nConnection: close\r\n\r\n")
+                if connection.recv(16).split()[1:2] == [b"200"]:
+                    return True
+            except OSError:
+                pass
+        time.sleep(0.1)
     return False
 
 
@@ -90,7 +95,17 @@ def end(program: subprocess.Popen, how: int, seconds: float) -> None:
             program.wait()
 
 
-def supervise(api: subprocess.Popen, web: subprocess.Popen, *, stopping) -> int:
+def on_its_way(port: int) -> int:
+    """How many bytes sent from `port` have not arrived yet."""
+    try:
+        connections = Path("/proc/net/tcp").read_text().splitlines()[1:]
+    except OSError:
+        return 0
+    fields = [line.split() for line in connections]
+    return sum(int(f[4].split(":")[0], 16) for f in fields if int(f[1].split(":")[1], 16) == port)
+
+
+def supervise(api: subprocess.Popen, web: subprocess.Popen, port: int, *, stopping) -> int:
     """Wait for the host to stop the container (0), or for one of the two
     programs to end by itself (1, so that the host starts everything again)."""
     while api.poll() is None and web.poll() is None and not stopping():
@@ -98,7 +113,13 @@ def supervise(api: subprocess.Popen, web: subprocess.Popen, *, stopping) -> int:
     crashed = not stopping()
     # An open counts as soon as its answer is sent, so transfers may finish
     # first. The host kills everything 60 seconds after it asked to stop.
-    end(web, FINISH, 5 if crashed else 40)
+    seconds = 5 if crashed else 40
+    deadline = time.monotonic() + seconds
+    end(web, FINISH, seconds)
+    # nginx is done once the system has taken its last bytes. What is still on
+    # its way to a slow visitor then would be lost with the container.
+    while on_its_way(port) and time.monotonic() < deadline:
+        time.sleep(0.1)
     end(api, signal.SIGTERM, 10)
     return 1 if crashed else 0
 
@@ -106,9 +127,8 @@ def supervise(api: subprocess.Popen, web: subprocess.Popen, *, stopping) -> int:
 def main() -> int:
     env = with_settings((HERE / "public-site.settings").read_text(encoding="utf-8"), os.environ)
     port = port_from(env)
-    api_port = api_port_for(port)
     env["BURNBOX_DB"] = str(storage_dir(env) / "burnbox.db")
-    NGINX_CONF.write_text(nginx_config((HERE / "nginx.conf").read_text(encoding="utf-8"), port, api_port))
+    NGINX_CONF.write_text(nginx_config((HERE / "nginx.conf").read_text(encoding="utf-8"), port))
 
     stops = []
     for name in (signal.SIGTERM, signal.SIGINT):
@@ -117,16 +137,16 @@ def main() -> int:
     # The flags are explained in backend/Dockerfile.
     api = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "--factory", "app.main:create_app",
-         "--host", "127.0.0.1", "--port", str(api_port), "--workers", "1",
+         "--uds", API_SOCKET, "--workers", "1",
          "--no-access-log", "--no-proxy-headers", "--no-server-header",
          "--limit-concurrency", str(MAX_REQUESTS)],
         env=env,
     )
-    if not wait_until_healthy(f"http://127.0.0.1:{api_port}/api/health", api, seconds=60):
+    if not wait_until_healthy(API_SOCKET, api, seconds=60):
         end(api, signal.SIGTERM, 10)
         return 1
     web = subprocess.Popen(["nginx", "-e", "stderr", "-c", str(NGINX_CONF)])
-    return supervise(api, web, stopping=lambda: bool(stops))
+    return supervise(api, web, port, stopping=lambda: bool(stops))
 
 
 if __name__ == "__main__":

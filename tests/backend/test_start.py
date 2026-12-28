@@ -8,6 +8,8 @@ import importlib.util
 import os
 import re
 import signal
+import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -64,21 +66,16 @@ def test_a_wrong_port_stops_the_start(value):
         start.port_from({"PORT": value})
 
 
-def test_the_api_never_gets_the_port_nginx_listens_on():
-    assert start.api_port_for(8080) == 8000
-    assert start.api_port_for(8000) == 8001
-
-
-def test_nginx_gets_both_ports():
-    conf = start.nginx_config(TEMPLATE, 3000, 8000)
+def test_nginx_gets_its_port_and_the_way_to_the_api():
+    conf = start.nginx_config(TEMPLATE, 3000)
     assert "listen 3000;" in conf
-    assert "proxy_pass http://127.0.0.1:8000;" in conf
+    assert f"proxy_pass http://unix:{start.API_SOCKET};" in conf
     assert not re.search(r"@\w+@", conf)
 
 
 def test_a_placeholder_nobody_fills_stops_the_start():
     with pytest.raises(ValueError, match="@OTHER@"):
-        start.nginx_config(TEMPLATE + "\n@OTHER@\n", 3000, 8000)
+        start.nginx_config(TEMPLATE + "\n@OTHER@\n", 3000)
 
 
 # ---- storage ---------------------------------------------------------------------------
@@ -111,18 +108,19 @@ def program(code):
 
 RUNS = "import time; time.sleep(60)"
 ENDS = "raise SystemExit(3)"
+NOBODY = 9  # a port without visitors
 
 
 @pytest.mark.parametrize("api, web", [(ENDS, RUNS), (RUNS, ENDS)])
 def test_when_one_program_ends_the_other_is_stopped_too(api, web):
     programs = program(api), program(web)
-    assert start.supervise(*programs, stopping=lambda: False) == 1
+    assert start.supervise(*programs, NOBODY, stopping=lambda: False) == 1
     assert all(p.returncode is not None for p in programs)
 
 
 def test_a_stop_from_the_host_ends_both(monkeypatch):
     programs = program(RUNS), program(RUNS)
-    assert start.supervise(*programs, stopping=lambda: True) == 0
+    assert start.supervise(*programs, NOBODY, stopping=lambda: True) == 0
     assert all(p.returncode is not None for p in programs)
 
 
@@ -135,9 +133,44 @@ def test_nginx_finishes_its_transfers_before_the_api_stops():
     web = program(prints_time.format(signal="SIGQUIT", wait=0.5))
     for p in (api, web):
         assert p.stdout.readline() == "ready\n"
-    assert start.supervise(api, web, stopping=lambda: True) == 0
+    assert start.supervise(api, web, NOBODY, stopping=lambda: True) == 0
     assert (api.returncode, web.returncode) == (0, 0)
     assert float(web.stdout.read()) < float(api.stdout.read())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs Unix signals and /proc")
+def test_an_answer_has_arrived_before_the_container_ends():
+    """nginx is done once the system has taken its last bytes. For a slow visitor
+    many of them are still on their way then, and would end with the container."""
+    size = 3_000_000
+    web = program(f"""
+import signal, socket
+signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGQUIT])
+server = socket.create_server(("127.0.0.1", 0))
+print(server.getsockname()[1], flush=True)
+visitor, _ = server.accept()
+visitor.sendall(bytes({size}))
+visitor.close()
+signal.sigwait([signal.SIGQUIT])
+""")
+    port = int(web.stdout.readline())
+    visitor = socket.socket()
+    visitor.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    visitor.connect(("127.0.0.1", port))
+    got = []
+
+    def read_slowly():
+        while part := visitor.recv(65536):
+            got.append(len(part))
+            time.sleep(len(part) / 2_000_000)
+
+    reader = threading.Thread(target=read_slowly)
+    reader.start()
+    assert start.supervise(program(RUNS), web, port, stopping=lambda: True) == 0
+    arrived = sum(got)
+    reader.join()
+    visitor.close()
+    assert arrived > size - 100_000
 
 
 def test_a_program_that_ignores_the_stop_is_ended_anyway():
@@ -152,28 +185,25 @@ def test_a_program_that_ignores_the_stop_is_ended_anyway():
 
 # ---- nginx waits for the API -----------------------------------------------------------
 
-@pytest.fixture
-def api_url():
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="needs Unix sockets")
+@pytest.mark.parametrize("status, healthy", [(200, True), (503, False)])
+def test_it_waits_for_a_healthy_api(tmp_path, status, healthy):
     class Health(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            self.send_response(200 if self.path == "/api/health" else 404)
+            self.send_response(status if self.path == "/api/health" else 404)
             self.end_headers()
 
         def log_message(self, *args):
             pass
 
-    server = http.server.HTTPServer(("127.0.0.1", 0), Health)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_port}"
-    server.shutdown()
-    server.server_close()
-
-
-def test_it_waits_for_a_healthy_api(api_url):
+    where = str(tmp_path / "api")
     api = program(RUNS)
     try:
-        assert start.wait_until_healthy(f"{api_url}/api/health", api, seconds=5)
-        assert not start.wait_until_healthy(f"{api_url}/something-else", api, seconds=0.5)
+        assert not start.wait_until_healthy(where, api, seconds=0.3)
+        with socketserver.UnixStreamServer(where, Health) as server:
+            threading.Thread(target=server.serve_forever).start()
+            assert start.wait_until_healthy(where, api, seconds=1) is healthy
+            server.shutdown()
     finally:
         api.kill()
 
@@ -182,5 +212,5 @@ def test_it_stops_waiting_when_the_api_is_gone():
     api = program(ENDS)
     api.wait()
     began = time.monotonic()
-    assert not start.wait_until_healthy("http://127.0.0.1:9/api/health", api, seconds=30)
+    assert not start.wait_until_healthy("nowhere", api, seconds=30)
     assert time.monotonic() - began < 10
