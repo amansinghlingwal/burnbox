@@ -8,6 +8,7 @@
 
 import { base64urlEncode, encrypt, generateKey } from './crypto.js';
 import { h } from './dom.js';
+import { LIMIT_TEXTS } from './limits.js';
 import { enableTilt } from './tilt.js';
 import { encodeTextPayload } from './payload.js';
 import { CHAPTERS } from './eye/eye-state.js';
@@ -148,9 +149,9 @@ export function mountHome(root) {
       'dl',
       { class: 'hero-facts' },
       h('div', {}, h('dt', { text: 'Encryption' }), h('dd', { text: 'AES-256-GCM, in your browser' })),
-      h('div', {}, h('dt', { text: 'Views' }), h('dd', { text: '1 to 100, then deleted' })),
-      h('div', {}, h('dt', { text: 'Expiry' }), h('dd', { text: '10 minutes to 1 day' })),
-      h('div', {}, h('dt', { text: 'Files' }), h('dd', { text: 'Up to 7 MB, name encrypted too' })),
+      h('div', {}, h('dt', { text: 'Views' }), h('dd', { text: `${LIMIT_TEXTS.views}, then deleted` })),
+      h('div', {}, h('dt', { text: 'Expiry' }), h('dd', { text: LIMIT_TEXTS.expiry })),
+      h('div', {}, h('dt', { text: 'Files' }), h('dd', { text: `Up to ${LIMIT_TEXTS.size}, name encrypted too` })),
     ),
     h('a', { class: 'scroll-cue', href: '#encrypt' }, 'Scroll to open the eye', h('span', { 'aria-hidden': 'true', text: ' \u2193' })),
   );
@@ -327,8 +328,8 @@ export function mountHome(root) {
     h(
       'dl',
       { class: 'burn-facts' },
-      h('div', {}, h('dt', { text: 'Views' }), h('dd', { text: '1 to 100' })),
-      h('div', {}, h('dt', { text: 'Expiry' }), h('dd', { text: '10 minutes to 1 day' })),
+      h('div', {}, h('dt', { text: 'Views' }), h('dd', { text: LIMIT_TEXTS.views })),
+      h('div', {}, h('dt', { text: 'Expiry' }), h('dd', { text: LIMIT_TEXTS.expiry })),
       h('div', {}, h('dt', { text: 'Password' }), h('dd', { text: 'Optional, PBKDF2 600,000 rounds' })),
     ),
   );

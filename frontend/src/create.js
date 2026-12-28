@@ -5,7 +5,8 @@
 // which is shown to the sender once and never sent to the server.
 
 import { fileToBytes, textToBytes } from './crypto.js';
-import { formatBytes, h, show } from './dom.js';
+import { formatBytes, formatWait, h, show } from './dom.js';
+import { LIMITS, LIMIT_TEXTS } from './limits.js';
 import { saveOwnerToken } from './owners.js';
 import { encodeFilePayload, encodeTextPayload } from './payload.js';
 import {
@@ -14,6 +15,7 @@ import {
   MAX_CONTENT_BYTES,
   MAX_VIEWS,
   MIN_PASSWORD_LENGTH,
+  TOO_LARGE,
   sealPaste,
   shareLink,
   validateOptions,
@@ -46,7 +48,7 @@ function renderForm(root) {
   );
 
   const fileInput = h('input', { type: 'file', id: 'file' });
-  const fileInfo = h('p', { class: 'note', text: `Up to ${MAX_CONTENT_BYTES / (1024 * 1024)} MB. The file name is encrypted too.` });
+  const fileInfo = h('p', { class: 'note', text: `Up to ${LIMIT_TEXTS.size}. The file name is encrypted too.` });
   const fileSection = h(
     'div',
     { class: 'stack wide', hidden: true },
@@ -61,7 +63,7 @@ function renderForm(root) {
     fileInfo.textContent = `${f.name} (${formatBytes(f.size)})`;
     if (f.size > MAX_CONTENT_BYTES) {
       fileInfo.className = 'note error';
-      fileInfo.textContent += ` is too large. The maximum is ${MAX_CONTENT_BYTES / (1024 * 1024)} MB.`;
+      fileInfo.textContent += ` is too large. The maximum is ${LIMIT_TEXTS.size}.`;
     }
   });
 
@@ -206,21 +208,28 @@ function renderForm(root) {
         'Your text or file is encrypted in this browser before upload. The server never ' +
         'sees the content or the key, and deletes it after it has been viewed.',
     }),
+    LIMITS.demo
+      ? h('p', {
+          class: 'note',
+          text:
+            `This is a small public demo. Files can be up to ${LIMIT_TEXTS.size}, links last ` +
+            `${LIMIT_TEXTS.longest} at most, and the site may go offline without notice.`,
+        })
+      : null,
     form,
   );
   textarea.focus();
 }
 
 function uploadError(res) {
+  const wait = formatWait(Number.parseInt(res.headers.get('Retry-After') || '', 10));
   switch (res.status) {
     case 413:
-      return `That is too large. The maximum is ${MAX_CONTENT_BYTES / (1024 * 1024)} MB.`;
-    case 429: {
-      const wait = Number.parseInt(res.headers.get('Retry-After') || '', 10);
-      return `Too many links created. Please wait${Number.isFinite(wait) ? ` ${wait} seconds` : ' a minute'} and try again.`;
-    }
+      return TOO_LARGE;
+    case 429:
+      return `Upload limit reached for now. Please wait ${wait} and try again.`;
     case 503:
-      return 'The server is temporarily full. Please try again later.';
+      return `burnbox is at its limit right now. Please wait ${wait} and try again.`;
     case 422:
       return 'The server rejected the request. Please reload the page and try again.';
     default:

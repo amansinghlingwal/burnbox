@@ -7,10 +7,12 @@
 // an installed browser instead, e.g. if the bundled one isn't downloaded.
 
 import { defineConfig, devices } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 
 // Specs live in /tests/e2e (outside this package), so let them resolve
 // '@playwright/test' from frontend/node_modules. Workers inherit NODE_PATH.
@@ -19,10 +21,30 @@ Module._initPaths();
 
 const API_PORT = 8765;
 const WEB_PORT = 4175;
+// The public site, with the settings file its image uses. See public-site.spec.js.
+const PUBLIC_API_PORT = 8766;
+const PUBLIC_WEB_PORT = 4176;
+const PUBLIC_SETTINGS = parseEnv(readFileSync(new URL('../deploy/public-site.settings', import.meta.url), 'utf8'));
 // Backslashes on Windows: cmd.exe would read "/Scripts" as a switch.
 const PYTHON = process.platform === 'win32' ? '.venv\\Scripts\\python.exe' : '.venv/bin/python';
 // Fresh throwaway database per run.
 const DB = join(tmpdir(), `burnbox-e2e-${process.pid}-${Date.now()}.db`);
+
+const api = (port, env) => ({
+  command: `${PYTHON} -m uvicorn --factory app.main:create_app --host 127.0.0.1 --port ${port} --no-access-log`,
+  cwd: '../backend',
+  url: `http://127.0.0.1:${port}/api/health`,
+  env,
+  reuseExistingServer: false,
+  timeout: 60_000,
+});
+const web = (port, build, outDir, apiPort) => ({
+  command: `${build} && npx vite preview --outDir ${outDir} --port ${port} --strictPort`,
+  url: `http://localhost:${port}/`,
+  env: { BURNBOX_API_URL: `http://127.0.0.1:${apiPort}` },
+  reuseExistingServer: false,
+  timeout: 120_000,
+});
 
 export default defineConfig({
   testDir: '../tests/e2e',
@@ -50,21 +72,14 @@ export default defineConfig({
     video: 'off',
     screenshot: 'only-on-failure',
   },
+  projects: [
+    { name: 'default', testIgnore: /public-site\.spec\.js$/ },
+    { name: 'public', testMatch: /public-site\.spec\.js$/, use: { baseURL: `http://localhost:${PUBLIC_WEB_PORT}` } },
+  ],
   webServer: [
-    {
-      command: `${PYTHON} -m uvicorn --factory app.main:create_app --host 127.0.0.1 --port ${API_PORT} --no-access-log`,
-      cwd: '../backend',
-      url: `http://127.0.0.1:${API_PORT}/api/health`,
-      env: { BURNBOX_DB: DB, TRUSTED_PROXY_COUNT: '0' },
-      reuseExistingServer: false,
-      timeout: 60_000,
-    },
-    {
-      command: `npx vite build && npx vite preview --port ${WEB_PORT} --strictPort`,
-      url: `http://localhost:${WEB_PORT}/`,
-      env: { BURNBOX_API_URL: `http://127.0.0.1:${API_PORT}` },
-      reuseExistingServer: false,
-      timeout: 120_000,
-    },
+    api(API_PORT, { BURNBOX_DB: DB, TRUSTED_PROXY_COUNT: '0' }),
+    web(WEB_PORT, 'npx vite build', 'dist', API_PORT),
+    api(PUBLIC_API_PORT, { ...PUBLIC_SETTINGS, BURNBOX_DB: `${DB}-public` }),
+    web(PUBLIC_WEB_PORT, 'npm run build:public -- --outDir dist-public', 'dist-public', PUBLIC_API_PORT),
   ],
 });

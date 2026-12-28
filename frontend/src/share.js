@@ -3,20 +3,15 @@
 // fragment (the key). Used by the create page and the end-to-end tests.
 
 import { base64urlEncode, encrypt, generateKey, wrapContentKey } from './crypto.js';
+import { LIMITS, LIMIT_TEXTS } from './limits.js';
 import { buildFragment } from './link.js';
 
-// The server accepts request bodies up to 10 MiB. Ciphertext is base64-encoded
-// (4/3 larger) inside JSON, so cap the content at 7 MiB to stay safely under.
-export const MAX_CONTENT_BYTES = 7 * 1024 * 1024;
+export const MAX_CONTENT_BYTES = LIMITS.maxContentBytes;
 export const MIN_PASSWORD_LENGTH = 8;
-export const MAX_VIEWS = 100;
-
-export const EXPIRY_OPTIONS = [
-  { seconds: 600, label: '10 minutes' },
-  { seconds: 3600, label: '1 hour' },
-  { seconds: 86400, label: '1 day' },
-];
-export const DEFAULT_EXPIRY = 3600;
+export const MAX_VIEWS = LIMITS.maxViews;
+export const EXPIRY_OPTIONS = LIMITS.expiryOptions;
+export const DEFAULT_EXPIRY = LIMITS.defaultExpiry;
+export const TOO_LARGE = `That is too large. The maximum is ${LIMIT_TEXTS.size}.`;
 
 /**
  * Check user-chosen options. Returns an error message, or null if valid.
@@ -24,9 +19,7 @@ export const DEFAULT_EXPIRY = 3600;
  */
 export function validateOptions({ contentBytes, password, expiresIn, maxViews }) {
   if (contentBytes === 0) return 'Add some text or choose a file first.';
-  if (contentBytes > MAX_CONTENT_BYTES) {
-    return `That is too large. The maximum is ${MAX_CONTENT_BYTES / (1024 * 1024)} MB.`;
-  }
+  if (contentBytes > MAX_CONTENT_BYTES) return TOO_LARGE;
   if (!EXPIRY_OPTIONS.some((o) => o.seconds === expiresIn)) return 'Choose an expiry time.';
   if (!Number.isInteger(maxViews) || maxViews < 1 || maxViews > MAX_VIEWS) {
     return `Views must be a whole number from 1 to ${MAX_VIEWS}.`;

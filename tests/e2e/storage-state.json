@@ -4,6 +4,10 @@
     {
       "origin": "http://localhost:4175",
       "localStorage": [{ "name": "burnbox:intro", "value": "off" }]
+    },
+    {
+      "origin": "http://localhost:4176",
+      "localStorage": [{ "name": "burnbox:intro", "value": "off" }]
     }
   ]
 }

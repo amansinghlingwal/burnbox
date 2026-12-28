@@ -69,6 +69,12 @@ test('footer links to the threat model, rendered from the README', async ({ page
   await expect(page.getByRole('table')).toBeVisible();
 });
 
+test('a private copy shows nothing of the public demo', async ({ page }) => {
+  await page.goto('/new');
+  await expect(page.getByRole('heading', { name: 'Share a secret' })).toBeVisible();
+  await expect(page.getByText(/public demo/)).toHaveCount(0);
+});
+
 test('home page fits a 360px-wide phone without sideways scrolling', async ({ browser }) => {
   const ctx = await browser.newContext({ viewport: { width: 360, height: 740 } });
   const page = await ctx.newPage();

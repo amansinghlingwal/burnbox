@@ -1,0 +1,20 @@
+# Settings of the public burnbox site. The page build, the server and the tests
+# all read this file, so the limits on the page are the ones the server enforces.
+# The README explains each setting.
+
+# Also used by the page, so a change needs a new build.
+BURNBOX_MAX_CONTENT_BYTES=2097152
+BURNBOX_MAX_EXPIRY_SECONDS=3600
+BURNBOX_MAX_VIEWS=5
+BURNBOX_REPORTS=1
+BURNBOX_DEMO=1
+
+# Only used by the server. The upload allowance fits ten files of the full size.
+BURNBOX_CLIENT_UPLOAD_BYTES_PER_HOUR=22020096
+BURNBOX_MAX_STORAGE_BYTES=209715200
+BURNBOX_CLIENT_EGRESS_BYTES_PER_HOUR=52428800
+BURNBOX_MAX_EGRESS_BYTES_PER_DAY=1073741824
+BURNBOX_MAX_CONCURRENT_UPLOADS=4
+
+# The host puts one proxy in front of the container.
+TRUSTED_PROXY_COUNT=1

@@ -8,7 +8,7 @@ import { base64urlDecode, decrypt, unwrapContentKey } from './crypto.js';
 import { parseFragment } from './link.js';
 import { decodePayload } from './payload.js';
 import { createWiper, wipeOnPageHide } from './wipe.js';
-import { formatBytes, h, show, showMessage } from './dom.js';
+import { formatBytes, formatWait, h, show, showMessage } from './dom.js';
 
 const GONE_TITLE = 'This paste is gone';
 const GONE_BODY =
@@ -18,13 +18,6 @@ const GONE_BODY =
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
-
-/** A Retry-After value in words: "30 seconds", "about 4 minutes", "a minute". */
-export function formatWait(seconds) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return 'a minute';
-  if (seconds < 90) return `${seconds} seconds`;
-  return `about ${Math.ceil(seconds / 60)} minutes`;
-}
 
 /** Read and immediately remove the fragment from the address bar and history entry. */
 export function takeFragment() {

@@ -25,6 +25,14 @@ export function showMessage(root, title, body, tone = 'info') {
   show(root, h('h1', { text: title }), h('p', { class: `note ${tone}`, text: body }));
 }
 
+/** A Retry-After value in words: "30 seconds", "about 4 minutes", "a minute". */
+export function formatWait(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 'a minute';
+  if (seconds < 90) return `${seconds} seconds`;
+  if (seconds < 5400) return `about ${Math.ceil(seconds / 60)} minutes`;
+  return `about ${Math.ceil(seconds / 3600)} hours`;
+}
+
 export function formatBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
