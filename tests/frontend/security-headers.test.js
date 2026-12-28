@@ -110,6 +110,11 @@ describe.each([
   });
 });
 
+it("the public site compresses the page's own files and nothing else", () => {
+  expect(/location \/assets\/ \{([^}]*)\}/.exec(PUBLIC_SITE)[1]).toMatch(/gzip on;/);
+  expect(PUBLIC_SITE.match(/gzip on;/g)).toHaveLength(1);
+});
+
 it('the public site logs a crashed nginx worker, which has no request in its line', () => {
   expect(PUBLIC_MAIN.match(/error_log [^;]+;/g)).toEqual(['error_log stderr alert;']);
 });

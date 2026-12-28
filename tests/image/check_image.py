@@ -10,6 +10,7 @@ minute or two.
 """
 
 import base64
+import gzip
 import http.client
 import itertools
 import json
@@ -46,7 +47,8 @@ def call(method, path, body=None, visitor=None, forged=""):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
     try:
         connection.request(method, path, body and json.dumps(body), {
-            "Content-Type": "application/json", "X-Forwarded-For": f"{forged}, {visitor}" if forged else visitor})
+            "Content-Type": "application/json", "Accept-Encoding": "gzip",
+            "X-Forwarded-For": f"{forged}, {visitor}" if forged else visitor})
         answer = connection.getresponse()
         return answer.status, answer.headers, answer.read()
     finally:
@@ -122,7 +124,8 @@ def the_page_comes_with_its_headers():
     script = pages[0][2].decode().split('src="/assets/')[1].split('"')[0]
     status, headers, code = call("GET", f"/assets/{script}")
     assert status == 200 and "javascript" in headers["Content-Type"]
-    assert b"maxContentBytes:2097152" in code, "this is not the public site's page"
+    assert headers["Content-Encoding"] == "gzip" and "Content-Security-Policy" in headers
+    assert b"maxContentBytes:2097152" in gzip.decompress(code), "this is not the public site's page"
     status, headers, _ = call("GET", "/assets/none.js")
     assert status == 404 and "Content-Security-Policy" in headers
 
