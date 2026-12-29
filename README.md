@@ -1,30 +1,54 @@
 # burnbox
 
+[![Tests](https://github.com/amansinghlingwal/burnbox/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/amansinghlingwal/burnbox/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Zero-knowledge, burn-after-reading pastes and file drops. Text and files are
 encrypted **in your browser** before upload. The server stores only ciphertext
 it cannot decrypt, and deletes it after the last allowed view or when it
 expires.
 
 **Try it: [burnbox-5e81c0.dockhold.app](https://burnbox-5e81c0.dockhold.app).**
-This is a small public demo on a free host. Files can be up to 2 MB, and links
-last for up to an hour and up to 5 views. It may go offline without notice.
+This is a small public demo on a free host. It may go offline without notice.
+
+**Run your own copy** with Docker (Compose v2):
+
+```sh
+git clone https://github.com/amansinghlingwal/burnbox.git
+cd burnbox
+docker compose up -d --build
+```
+
+Then open http://127.0.0.1:8080. Read [Deployment](#deployment-docker) before you
+put it on the internet.
 
 | What the server can see | Opening a paste |
 |---|---|
 | <img src="docs/app-desktop.png" width="560" alt="Home page section showing everything the server stores for a paste: id, ciphertext, IV, expiry and view counts"> | <img src="docs/app-phone.png" width="180" alt="A decrypted paste on a phone, with a warning that this may have been the last view"> |
 
-**Using it:** open the site and click **Create a link** (or go to `/new`), paste text or choose a file (up to 7 MB), pick an
-expiry (10 minutes, 1 hour or 1 day), the number of views allowed (1 to 100)
-and an optional password, then click **Create secure link**. Send the link to
-the recipient. If you set a password, send it through a different channel.
+**Using it:** open the site and click **Create a link** (or go to `/new`). Paste
+text or choose a file, then pick an expiry, the number of views allowed and an
+optional password. Click **Create secure link** and send the link to the
+recipient. If you set a password, send it through a different channel.
+
+| Limit | Public demo | Your own copy |
+|---|---|---|
+| Largest text or file | 2 MB | 7 MB |
+| Expiry | 10 minutes or 1 hour | 10 minutes, 1 hour or 1 day |
+| Views | 1 to 5 | 1 to 100 |
 
 - [How encryption works](#how-encryption-works)
+- [Your links (dashboard)](#your-links-dashboard)
 - [Threat model](#threat-model)
 - [Known limitations](#known-limitations)
 - [Deployment (Docker)](#deployment-docker)
 - [Configuration](#configuration)
+- [API](#api)
 - [Development](#development)
 - [Running the tests](#running-the-tests)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
 
 ---
 
@@ -70,63 +94,6 @@ and the password; the server alone holds neither.
 5. Leaving the page clears the decrypted content and zeroes the plaintext
    buffers.
 
-## Home intro
-
-The home page opens with a full-screen WebGL intro: **draw to decrypt** (wipe
-an animated cipher matrix to reveal the 3D eye staring back from under it; it
-snaps open at 60% cleared), **hold to burn** (press and hold the eye: an ember
-trace runs round its lids throwing sparks, the pupil tightens and the iris
-overheats), then a **GLSL burn dissolve** with an ember edge that reveals the
-page. The intro and the home page draw the same eye (`eye/eye-lib.js`). As the
-page is revealed the hero plays its entrance: the headline rises in 3D while it
-decrypts, then the rest follows.
-
-- It's built with hand-written GLSL on a raw WebGL canvas (`frontend/src/intro/`),
-  timed with GSAP (`gsap@3.15.1`, GSAP's standard no-charge licence). There
-  are no external assets, and the editorial serif (Instrument Serif, OFL) is
-  self-hosted. The intro code loads only when it plays (about 7 KB gzipped).
-- It plays once per browser session, only on `/`. It never plays on paste
-  links, under `prefers-reduced-motion`, or without WebGL.
-- **Skip intro** and **Escape** always work, and "Don't show again" is
-  remembered in `localStorage` (`burnbox:intro`). `/?intro=1` replays it and
-  `/?intro=0` suppresses it.
-- Keyboard: **Enter** decrypts and **holding Space** burns. It's a modal
-  dialog that keeps focus inside, with the page behind it inert. Focus moves
-  to the page headline afterwards.
-- It touches no crypto and makes no network requests.
-
-**The scroll eye.** The home page is a scroll film in seven chapters. Each
-chapter is a tall section with sticky copy, and behind them one fixed WebGL
-eye (`frontend/src/eye/`) acts out the story as you scroll:
-
-| Chapter | The eye |
-| --- | --- |
-| Hero | shut, a glowing seam |
-| Sealed in your browser | wakes beside the live demo |
-| How it works | wide open; the steps light up one at a time |
-| What the server can see | its iris turns to scrambled glyphs |
-| The key stays after the # | a `#` glints in the pupil |
-| Read once, then it burns | burns away while you watch |
-| Ready to share a secret? | closed over the ashes |
-
-The eye is 3D: a ray-traced, lit eyeball seen through the lids, drawn in one
-fragment shader. In each chapter it turns to read the copy beside it, so the
-iris foreshortens and the cornea's highlight slides as it moves. The
-choreography is plain data in `eye/eye-state.js` (two keyframes per chapter,
-unit-tested), and the eye follows the pointer and blinks now and then.
-It draws only while something is moving, pauses when the tab is hidden, the
-canvas is off-screen or the intro is showing, and is capped at a device-pixel
-ratio of 1.5. Each chapter's copy arrives as ciphertext and decrypts letter
-by letter as you scroll down (`frontend/src/decrypt/`), and scrolling back up
-encrypts it again. The real text never leaves the page: each letter is hidden
-while a base64url glyph is drawn over it with zero width, so nothing reflows,
-and selection, find-in-page and screen readers always get the real words.
-As each chapter arrives its copy swings in from depth, turned toward the eye,
-and settles flat. Interface panels fade and rise once. With reduced motion or without
-WebGL a still SVG eye replaces the canvas, and with reduced motion the
-chapters collapse to normal height with no reveals. This code loads only on
-the home page.
-
 ## Your links (dashboard)
 
 `/dashboard` lists the links created **in this browser**, with no accounts:
@@ -151,10 +118,6 @@ the home page.
   away. A metadata-only record (id, times, views, status) stays for 24 hours
   after its expiry time so the dashboard can show what happened, then it is
   deleted.
-
-API: `GET /api/owner/pastes` and `DELETE /api/owner/pastes/<id>`, each with
-`Authorization: Bearer <owner token>`. A wrong token gets `404`. Both are rate
-limited like reading (30 per minute) and creating (10 per minute).
 
 ## Threat model
 
@@ -238,13 +201,9 @@ The full audit, ranked by severity, is in
 
 ## Deployment (Docker)
 
-Requires Docker with Compose v2.
-
-```sh
-cp .env.example .env            # optional: every setting has a default
-docker compose up -d --build
-# → http://127.0.0.1:8080
-```
+The commands at the top of this page start it. Every setting has a default. To
+change one, copy [.env.example](.env.example) to `.env`, edit it, and run
+`docker compose up -d` again.
 
 [docker-compose.yml](docker-compose.yml) runs two containers:
 
@@ -335,41 +294,101 @@ table.
 Fixed limits: 10 creates, 30 reads and 10 reports per IP per minute (sliding
 window), and 10 MB per request.
 
+## API
+
+The page uses these routes. Your own program can use them too, but it has to
+encrypt the same way as [crypto.js](frontend/src/crypto.js) and
+[payload.js](frontend/src/payload.js).
+
+| Route | What it does | Limit per IP |
+|---|---|---|
+| `GET /api/health` | Answers `{"status":"ok"}` | none |
+| `POST /api/pastes` | Stores a paste. Answers `201` with its `id` and `owner_token` | 10 per minute |
+| `GET /api/pastes/<id>` | Answers with the ciphertext, and **uses up one view** | 30 per minute |
+| `GET /api/owner/pastes` | Shows the status, times and views of the token's paste | 30 per minute |
+| `DELETE /api/owner/pastes/<id>` | Burns the paste early | 10 per minute |
+| `POST /api/reports` | Deletes the content of the paste in `{"id": "..."}`. Only there with `BURNBOX_REPORTS=1` | 10 per minute |
+
+`POST /api/pastes` takes JSON with these fields:
+
+| Field | Value |
+|---|---|
+| `ciphertext` | The encrypted content, as base64 or base64url |
+| `iv` | The 12-byte IV, encoded the same way |
+| `salt` | 16 to 64 bytes, encoded the same way. Only for pastes with a password |
+| `has_password` | `true` or `false` |
+| `expires_in_seconds` | 1 to 86400, or the site's lower limit |
+| `max_views` | 1 to 100, or the site's lower limit |
+
+Any other field gets `422` and nothing is stored, so a program can't leave the key
+on the server by mistake.
+
+The owner routes need the header `Authorization: Bearer <owner token>`. Without
+it they answer `401`, and with a wrong token `404`. A paste that was burned, has
+expired or never existed also gets `404`. Too many requests or too much traffic
+gets `429` or `503` with a `Retry-After` header, and an upload that is too large
+gets `413`.
+
 ## Development
 
-```powershell
-# Backend (from backend/)
-python -m venv .venv
-.venv\Scripts\pip install -r requirements-dev.txt
-.venv\Scripts\python -m app              # http://127.0.0.1:8000
+You need Python 3.14 and Node.js 24, the versions the tests run on.
 
-# Frontend (from frontend/, in a second terminal; needs the backend)
-npm install
-npm run dev                              # http://localhost:5174, proxies /api
+**The server on Windows.** Use Command Prompt, because PowerShell blocks `npm`
+until you change its script policy:
+
+```bat
+cd backend
+python -m venv .venv
+.venv\Scripts\pip install -r requirements-dev.txt -c constraints.txt
+.venv\Scripts\python -m app
 ```
+
+**The server on Mac and Linux.** Debian and Ubuntu need the `python3-venv` package
+first:
+
+```sh
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt -c constraints.txt
+.venv/bin/python -m app
+```
+
+**The page,** in a second terminal:
+
+```sh
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:5174. The page passes its `/api` calls on to the server at
+http://127.0.0.1:8000.
 
 Layout: `backend/` (FastAPI + SQLite), `frontend/` (Vite + vanilla JS),
 `deploy/` (the public demo), `tests/` (`backend`, `frontend`, `e2e`, `image`).
-Project rules for contributors and AI assistants are in [CLAUDE.md](CLAUDE.md).
+[docs/home-page.md](docs/home-page.md) explains the animated eye on the home page.
 
 ## Running the tests
 
-```powershell
-# Backend: API, storage, concurrency, rate limits, headers, data remanence (pytest)
-backend\.venv\Scripts\python -m pytest            # from the repo root
+| Suite | What it tests | Command |
+|---|---|---|
+| Server (pytest) | API, storage, concurrency, rate limits, headers, deleted data | `python -m pytest` |
+| Page (Vitest) | crypto, payload, links, headers, nginx config | `npm test` |
+| Browser (Playwright) | the real server and the production build in Chromium | `npm run test:e2e` |
 
-# Frontend unit tests: crypto, payload, links, headers, nginx config (Vitest)
-cd frontend; npm test
+Run the first one in the main folder with the server's own Python, and the other
+two in `frontend/`. [CONTRIBUTING.md](CONTRIBUTING.md#set-up-and-test) has the full
+commands for Windows, Mac and Linux.
 
-# End-to-end: real backend + production build in a real browser (Playwright)
-cd frontend; npm run test:e2e
+A fourth check needs Docker. It builds the one-container image and uses it the way
+its host does:
 
-# The one-container image, used the way its host runs it (needs Docker)
+```sh
 docker build -t burnbox-public .
 python tests/image/check_image.py burnbox-public
 ```
 
-The end-to-end suite starts its own backend on port 8765, with a throwaway
+The browser suite starts its own backend on port 8765, with a throwaway
 database, and `vite preview` on port 4175. It covers:
 
 - create on the page, then read once in a fresh browser context, then a second
@@ -385,6 +404,31 @@ database, and `vite preview` on port 4175. It covers:
 - the public demo: its smaller limits, the report page, and "Try again" after a
   failed open. It has its own backend (port 8766) and build (port 4176).
 
-It uses Playwright's Chromium (`npx playwright install chromium` if it isn't
-installed). To use an installed browser instead, set
-`PW_CHANNEL=msedge` (or `chrome`).
+It uses Playwright's Chromium. Install that once with
+`npx playwright install chromium` (add `--with-deps` on Linux). To use a browser
+you already have, set the environment variable `PW_CHANNEL` to `msedge` or
+`chrome`.
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the security rules every change has to
+follow.
+
+## Security
+
+Please report a security hole privately, as [SECURITY.md](SECURITY.md) describes,
+and not in a public issue. [SECURITY_REVIEW.md](SECURITY_REVIEW.md) lists what
+earlier reviews found.
+
+## License
+
+burnbox's own code is under the [MIT license](LICENSE). Two parts keep their own
+licenses:
+
+- [GSAP](https://gsap.com/standard-license) times the home page's animation. It's
+  free to use, but its license isn't an open-source one. npm installs it; its code
+  isn't in this repository.
+- The fonts Figtree, Instrument Serif and League Spartan are under the SIL Open
+  Font License 1.1. The license texts are next to the fonts, in
+  [frontend/src/styles/fonts](frontend/src/styles/fonts).
