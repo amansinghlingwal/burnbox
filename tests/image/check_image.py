@@ -183,25 +183,29 @@ def slow_uploads_block_only_their_sender():
             connection.close()
 
 
-def a_full_load_fits_into_the_memory():
-    """More opens and uploads at once than the server takes, all of full size."""
-    links = [create(size=FULL_SIZE, max_views=5) for _ in range(8)]
-    big = paste(size=FULL_SIZE)
-    with ThreadPoolExecutor(48) as pool:
-        opens = [pool.submit(read, id) for id, _ in links * 5]
-        uploads = [pool.submit(call, "POST", "/api/pastes", big) for _ in range(8)]
-        opened, uploaded = ([job.result()[0] for job in jobs] for jobs in (opens, uploads))
-    assert set(opened) <= {200, 503} and set(uploaded) <= {201, 503}, (opened, uploaded)
-    # "Busy" must not cost an open: what was refused can still be opened.
-    for id, _ in links:
-        while (status := read(id)[0]) == 200:
-            opened.append(status)
-        assert status == 404, status
-    assert opened.count(200) == 40, opened
+def full_loads_fit_into_the_memory():
+    """More opens and uploads at once than the server takes, all of full size.
+    Three times in a row: memory that the server doesn't reuse adds up."""
+    waited = []
+    for _ in range(3):
+        links = [create(size=FULL_SIZE, max_views=5) for _ in range(8)]
+        big = paste(size=FULL_SIZE)
+        with ThreadPoolExecutor(48) as pool:
+            opens = [pool.submit(read, id) for id, _ in links * 5]
+            uploads = [pool.submit(call, "POST", "/api/pastes", big) for _ in range(8)]
+            opened, uploaded = ([job.result()[0] for job in jobs] for jobs in (opens, uploads))
+        assert set(opened) <= {200, 503} and set(uploaded) <= {201, 503}, (opened, uploaded)
+        # "Busy" must not cost an open: what was refused can still be opened.
+        for id, _ in links:
+            while (status := read(id)[0]) == 200:
+                opened.append(status)
+            assert status == 404, status
+        assert opened.count(200) == 40, opened
+        waited.append(f"{opened.count(503)} + {uploaded.count(503)}")
     events = docker("exec", NAME, "cat", "/sys/fs/cgroup/memory.events")
     assert "oom_kill 0" in events, events
     assert docker("inspect", "-f", "{{.RestartCount}} {{.State.OOMKilled}} {{.State.Running}}", NAME).split() == ["0", "false", "true"]
-    return f"{opened.count(503)} of 40 opens and {uploaded.count(503)} of 8 uploads were asked to wait"
+    return f"of 40 opens + 8 uploads, {', '.join(waited)} were asked to wait"
 
 
 def a_link_outlives_a_restart():
@@ -261,7 +265,7 @@ def the_log_names_nobody():
 CHECKS = [
     the_image_is_small_enough, without_storage_it_says_what_to_do, it_starts, the_page_comes_with_its_headers,
     a_link_works_as_often_as_allowed, the_limits_hold, a_reported_link_is_gone, visitors_are_counted_one_by_one,
-    an_early_refusal_reaches_the_visitor, slow_uploads_block_only_their_sender, a_full_load_fits_into_the_memory,
+    an_early_refusal_reaches_the_visitor, slow_uploads_block_only_their_sender, full_loads_fit_into_the_memory,
     a_link_outlives_a_restart, an_open_finishes_before_the_stop, the_log_names_nobody,
 ]
 

@@ -22,8 +22,7 @@ NGINX_CONF = Path("/tmp/nginx.conf")
 API_SOCKET = "/tmp/burnbox-api.sock"
 
 # The container has 256 MB, and each open of a full-size file needs about 7 of
-# them for a moment. With this limit a full load took 183 MB in all. The 16th
-# request at once gets a quick 503.
+# them for a moment. The 16th request at once gets a quick 503.
 MAX_REQUESTS = 16
 
 # nginx ends its open transfers on SIGQUIT and cuts them off on SIGTERM.
@@ -134,6 +133,12 @@ def main() -> int:
     stops = []
     for name in (signal.SIGTERM, signal.SIGINT):
         signal.signal(name, lambda *_: stops.append(True))
+
+    # Without this, each thread of the server gets a memory pool of its own, and
+    # what it frees stays in there. After a few full loads that was more than the
+    # container has, and the system killed the server. Under a nonstop full load
+    # the server needed 345 MB that way, and 132 MB with one pool for all threads.
+    env.setdefault("MALLOC_ARENA_MAX", "1")
 
     # The flags are explained in backend/Dockerfile.
     api = subprocess.Popen(
