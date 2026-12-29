@@ -1,0 +1,55 @@
+name: Bug report
+description: Something in burnbox doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Don't paste a burnbox link here.** The part after `#` is the key, and everyone can read this issue.
+
+        Is it a security hole? Please [report it privately](https://github.com/amansinghlingwal/burnbox/security/advisories/new) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: If the page showed an error, copy its exact words.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can I see it too?
+      placeholder: |
+        1. Open /new
+        2. Choose a 1 MB file and set a password
+        3. Click "Create secure link"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - The public demo
+        - My own copy, with Docker
+        - My own copy, with the development setup
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and system
+      placeholder: Firefox on Windows 11
+    validations:
+      required: true
+  - type: checkboxes
+    id: no-secrets
+    attributes:
+      label: Before you send it
+      options:
+        - label: This report contains no burnbox link, key or password.
+          required: true

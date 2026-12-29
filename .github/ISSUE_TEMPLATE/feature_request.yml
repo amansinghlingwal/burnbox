@@ -1,0 +1,26 @@
+name: Feature request
+description: Something you'd like burnbox to do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The burnbox server can never read what people share. Ideas that need it to, such as search, previews or virus scans on the server, won't work here.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: What were you trying to do, and what got in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What's your idea?
+      description: A rough one is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: What do you do about it today?
